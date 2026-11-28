@@ -1,0 +1,97 @@
+# Pruebas:  cd MotorF && julia --project=. -e 'using Pkg; Pkg.test()'
+using Test
+using MotorF
+
+@testset "Matemáticas" begin
+    a = V3(1, 2, 3); b = V3(4, 5, 6)
+    @test dot3(a, b) == 32
+    @test cross3(V3(1, 0, 0), V3(0, 1, 0)) == V3(0, 0, 1)
+    q = qaxis(π / 2, ARRIBA)
+    v = rotmat(q) * V3(1, 0, 0)
+    @test isapprox(v.z, -1.0; atol = 1e-9)
+    m = rotmat(qaxis(0.7, V3(1, 2, 3)))
+    @test isapprox(MotorF.det3(m), 1.0; atol = 1e-9)
+    mi = MotorF.inv3(m) * m
+    @test isapprox(mi.c1.x, 1.0; atol = 1e-9) && isapprox(mi.c2.x, 0.0; atol = 1e-9)
+end
+
+@testset "Esfera en reposo sobre el suelo" begin
+    w = World()
+    add!(w, Body(PlaneShape(); kind = STATIC))
+    s = add!(w, Body(SphereShape(0.5); position = V3(0, 3, 0)))
+    for _ in 1:600
+        step!(w, 1 / 120)
+    end
+    @test isapprox(s.position.y, 0.5; atol = 0.03)
+    @test len(s.velocity) < 0.1
+end
+
+@testset "Pila de cajas estable" begin
+    w = World()
+    add!(w, Body(PlaneShape(); kind = STATIC))
+    cajas = [add!(w, Body(BoxShape(V3(0.5, 0.5, 0.5)); position = V3(0, 0.5 + i * 1.0, 0), material = MAT.wood)) for i in 0:3]
+    for _ in 1:1200
+        step!(w, 1 / 120)
+    end
+    @test isapprox(cajas[end].position.y, 3.5; atol = 0.1)
+    @test abs(cajas[end].position.x) < 0.1
+end
+
+@testset "Flotación" begin
+    w = World()
+    w.waterLevel = 0.0
+    madera = add!(w, Body(BoxShape(V3(0.5, 0.5, 0.5)); position = V3(0, 2, 0), material = MAT.wood))
+    for _ in 1:2400
+        step!(w, 1 / 120)
+    end
+    @test -0.5 < madera.position.y < 0.5        # flota medio hundida
+    @test madera.wetness > 0.5                   # y se mojó
+end
+
+@testset "Fricción en mojado" begin
+    @test friction_of(MAT.asphalt, 1.0) < friction_of(MAT.asphalt, 0.0)
+    @test friction_of(MAT.ice, 1.0) < 0.05
+end
+
+@testset "Coche sobre terreno por función" begin
+    w = World()
+    w.terrain = HeightTerrain((x, z) -> 0.0)
+    w.terrainMaterial = MAT.asphalt
+    car = make_car(w, V3(0, 0.6, 0))
+    for _ in 1:240
+        step!(w, 1 / 120)
+    end
+    car.throttle = 1.0
+    for _ in 1:360
+        step!(w, 1 / 120)
+    end
+    @test speed_kmh(car) > 20
+    @test car.chassis.position.y > 0.2
+end
+
+@testset "Terreno + clima: la lluvia lo cambia todo" begin
+    t = generar_terreno(n = 64, dx = 3.0, semilla = 2, pasosErosion = 30, numCuevas = 3, verbose = false)
+    @test any(t.oceano)
+    @test maximum(t.base) > t.nivelMar + 5
+    # SDF: positivo arriba, negativo abajo
+    i = argmax(t.base); x = coord_x(t, i[1]); z = coord_z(t, i[2])
+    h = altura_en(t, x, z)
+    @test terrain_sdf(t, V3(x, h + 2, z)) > 1.0
+    @test terrain_sdf(t, V3(x, h - 2, z)) < 0
+
+    w = World()
+    amb = Ambiente(w, t; escalaTiempo = 600.0, hora = 12.0)
+    tierra = .!t.oceano
+    hum0 = sum(t.humedad[tierra]) / count(tierra)
+    caja = add!(w, Body(BoxShape(V3(0.3, 0.3, 0.3)); position = V3(x, h + 1, z)))
+    tormenta!(amb, 1.0)
+    for _ in 1:600
+        step!(w, 1 / 120)
+    end
+    hum1 = sum(t.humedad[tierra]) / count(tierra)
+    @test amb.lluviaTotal > 0
+    @test hum1 > hum0                     # el suelo se empapó
+    @test caja.wetness > 0.1              # la caja se mojó bajo la lluvia
+    r = resumen(amb)
+    @test r.lluvia_total_mm > 0
+end

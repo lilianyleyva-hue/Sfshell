@@ -1,0 +1,252 @@
+# visor.jl — Mundo en 3D con GLMakie (OpenGL). Conduces un coche por el terreno mientras
+# llueve, nieva, se forman ríos, el barro se hunde y todo cambia.
+#
+#   cd MotorF
+#   julia --project=. -e 'using Pkg; Pkg.add("GLMakie")'     # solo la primera vez
+#   julia -t auto --project=. ejemplos/visor.jl
+#
+# Teclas:  W/S acelerar/frenar · A/D girar · ESPACIO freno de mano
+#          R tormenta on/off · F frío/calor · E explosión delante · B soltar pelota
+#          C cámara libre/seguir · T clima más rápido/normal
+
+using GLMakie
+using MotorF
+const MK = GLMakie.Makie
+
+# ───────────── Mundo ─────────────
+println("Generando terreno (tarda unos segundos)...")
+const T = generar_terreno(n = 192, dx = 2.5, semilla = 3, pasosErosion = 220, numCuevas = 18)
+const W = World()
+const AMB = Ambiente(W, T; escalaTiempo = 60.0, hora = 9.0)
+
+function buscar_llano(t)
+    n = t.n; c = n ÷ 2
+    mejor = (Inf, c, c)
+    for k in (c - n ÷ 4):(c + n ÷ 4), i in (c - n ÷ 4):(c + n ÷ 4)
+        alt = t.base[i, k] - t.nivelMar
+        (alt < 3 || t.agua[i, k] > 0.01 || t.oceano[i, k]) && continue
+        pend = abs(t.base[i + 1, k] - t.base[i - 1, k]) + abs(t.base[i, k + 1] - t.base[i, k - 1])
+        pend < mejor[1] && (mejor = (pend, i, k))
+    end
+    return coord_x(t, mejor[2]), coord_z(t, mejor[3])
+end
+const XZ = buscar_llano(T)
+const X0 = XZ[1]
+const Z0 = XZ[2]
+const COCHE = make_car(W, V3(X0, altura_en(T, X0, Z0) + 0.6, Z0))
+const PERSONA = Character(W, V3(X0 + 5, altura_en(T, X0 + 5, Z0) + 0.05, Z0))
+for j in 1:5
+    add!(W, Body(BoxShape(V3(0.4, 0.4, 0.4)); position = V3(X0 - 5, altura_en(T, X0 - 5, Z0 + j) + 0.6, Z0 + j * 1.1),
+                 material = MAT.wood))
+end
+
+# ───────────── Utilidades de dibujo (física Y-arriba → Makie Z-arriba) ─────────────
+disp(v::V3) = Point3f(v.x, v.z, v.y)
+dquat(q::Q) = MK.Quaternionf(-q.x, -q.z, -q.y, q.w)
+
+function malla_collider(c::Collider)
+    s = c.shape; o = c.localPos
+    if s.kind == BOX
+        h = s.half
+        return Rect3f(Vec3f(o.x - h.x, o.z - h.z, o.y - h.y), Vec3f(2 * h.x, 2 * h.z, 2 * h.y))
+    elseif s.kind == SPHERE
+        return Sphere(Point3f(o.x, o.z, o.y), Float32(s.radius))
+    elseif s.kind == CAPSULE
+        hh = s.halfHeight + s.radius
+        return MK.GeometryBasics.Cylinder(Point3f(o.x, o.z, o.y - hh), Point3f(o.x, o.z, o.y + hh), Float32(s.radius))
+    end
+    return nothing
+end
+
+fig = Figure(size = (1400, 860), backgroundcolor = RGBf(0.55, 0.7, 0.9))
+ax = LScene(fig[1, 1], show_axis = false)
+hud = Observable("")
+Label(fig[2, 1], hud, tellwidth = false, fontsize = 15, halign = :left)
+
+const N = T.n
+xs = Float32[coord_x(T, i) for i in 1:N]
+zs = Float32[coord_z(T, k) for k in 1:N]
+
+colores() = [RGBf(color_celda(T, i, k)...) for i in 1:N, k in 1:N]
+superficie_agua() = Float32[T.agua[i, k] > 0.02 ? T.base[i, k] + T.agua[i, k] : NaN32 for i in 1:N, k in 1:N]
+
+Hobs = Observable(Float32.(T.altura))
+Cobs = Observable(colores())
+Wobs = Observable(superficie_agua())
+surface!(ax, xs, zs, Hobs; color = Cobs)
+surface!(ax, xs, zs, Wobs; color = fill(RGBAf(0.12, 0.32, 0.55, 0.65), N, N), transparency = true)
+
+# cuevas (túneles dibujados como líneas)
+cuevas = Point3f[]
+for j in eachindex(T.cuevas.a)
+    push!(cuevas, disp(T.cuevas.a[j])); push!(cuevas, disp(T.cuevas.b[j]))
+end
+isempty(cuevas) || linesegments!(ax, cuevas; color = RGBAf(0.1, 0.05, 0.0, 0.6), linewidth = 3)
+
+# nubes
+const MG = AMB.m
+xg = Float32[MotorF.gruesa_x(AMB, I) for I in 1:MG]
+alturaNubes = maximum(T.altura) + 60
+Nz = Observable(fill(Float32(alturaNubes), MG, MG))
+Ncol = Observable(fill(RGBAf(1, 1, 1, 0), MG, MG))
+surface!(ax, xg, xg, Nz; color = Ncol, transparency = true)
+
+# lluvia
+gotas = Observable(Point3f[])
+linesegments!(ax, gotas; color = RGBAf(0.75, 0.8, 0.95, 0.55), linewidth = 1)
+
+# cuerpos
+plots_cuerpos = Dict{Int,Vector{Any}}()
+function sincronizar_cuerpos!()
+    for b in W.bodies
+        b.kind == DYNAMIC || continue
+        lst = get(plots_cuerpos, b.id, nothing)
+        if lst === nothing
+            lst = Any[]
+            col = b === COCHE.chassis ? RGBf(0.8, 0.1, 0.1) : (b === PERSONA.body ? RGBf(0.1, 0.3, 0.9) : RGBf(0.6, 0.45, 0.25))
+            for c in b.colliders
+                g = malla_collider(c)
+                g === nothing || push!(lst, mesh!(ax, g; color = col))
+            end
+            plots_cuerpos[b.id] = lst
+        end
+        o = render_origin(b); q = b.renderOrientation
+        for p in lst
+            translate!(p, Vec3f(o.x, o.z, o.y))
+            rotate!(p, dquat(q))
+        end
+    end
+end
+
+ruedas = Any[]
+for w in COCHE.wheels
+    g = MK.GeometryBasics.Cylinder(Point3f(-w.width / 2, 0, 0), Point3f(w.width / 2, 0, 0), Float32(w.radius))
+    push!(ruedas, mesh!(ax, g; color = RGBf(0.08, 0.08, 0.08)))
+end
+function sincronizar_ruedas!()
+    for (i, p) in enumerate(ruedas)
+        pos, q = wheel_transform(COCHE, i)
+        translate!(p, Vec3f(pos.x, pos.z, pos.y))
+        rotate!(p, dquat(q))
+    end
+end
+
+# huellas/roderas (baldosas finas de 25 cm)
+oscuro(c) = RGBf(0.8f0 * c[1], 0.8f0 * c[2], 0.8f0 * c[3])
+plots_huellas = Dict{Tuple{Int,Int},Any}()
+function sincronizar_huellas!()
+    hu = T.huellas
+    for (key, plt) in collect(plots_huellas)
+        if !haskey(hu.tiles, key)
+            delete!(ax.scene, plt); delete!(plots_huellas, key)
+        end
+    end
+    for key in keys(hu.tiles)
+        gx = Float32[(key[1] * HT + a) * HDX for a in 0:(HT - 1)]
+        gz = Float32[(key[2] * HT + b) * HDX for b in 0:(HT - 1)]
+        Hh = Float32[altura_en(T, gx[a], gz[b]) + 0.01f0 for a in 1:HT, b in 1:HT]
+        col = [oscuro(color_celda(T, MotorF.indice(T, Float64(gx[a])), MotorF.indice_z(T, Float64(gz[b]))))
+               for a in 1:HT, b in 1:HT]
+        if haskey(plots_huellas, key)
+            plots_huellas[key][3][] = Hh
+        else
+            plots_huellas[key] = surface!(ax, gx, gz, Hh; color = col)
+        end
+    end
+end
+
+# ───────────── Controles ─────────────
+teclas = Set{Keyboard.Button}()
+seguir = Ref(true)
+on(events(fig).keyboardbutton) do ev
+    if ev.action == Keyboard.press
+        push!(teclas, ev.key)
+        k = ev.key
+        if k == Keyboard.r
+            tormenta!(AMB, AMB.lluviaForzada > 0 ? 0.0 : 1.0)
+        elseif k == Keyboard.f
+            AMB.tempMedia = AMB.tempMedia > 0 ? -10.0 : 15.0
+        elseif k == Keyboard.e
+            R = COCHE.chassis.rotMatrix
+            p = COCHE.chassis.position - R.c3 * 12
+            explosion_con_crater!(AMB, V3(p.x, altura_en(T, p.x, p.z), p.z), 6.0, 5000.0)
+        elseif k == Keyboard.b
+            p = COCHE.chassis.position
+            add!(W, Body(SphereShape(0.35); position = p + V3(0.0, 6.0, 0.0), material = MAT.rubber))
+        elseif k == Keyboard.c
+            seguir[] = !seguir[]
+        elseif k == Keyboard.t
+            AMB.escalaTiempo = AMB.escalaTiempo < 200 ? 600.0 : 60.0
+        end
+    elseif ev.action == Keyboard.release
+        delete!(teclas, ev.key)
+    end
+end
+
+# ───────────── Bucle ─────────────
+screen = display(fig)
+ultimo = time()
+reloj = 0.0
+versionVista = -1
+versionHuellas = -1
+while isopen(screen)
+    global ultimo, reloj, versionVista, versionHuellas
+    ahora = time()
+    dt = min(ahora - ultimo, 0.1)
+    ultimo = ahora
+    COCHE.throttle = (Keyboard.w in teclas ? 1.0 : 0.0) - (Keyboard.s in teclas ? 1.0 : 0.0)
+    COCHE.steer = (Keyboard.d in teclas ? 1.0 : 0.0) - (Keyboard.a in teclas ? 1.0 : 0.0)
+    COCHE.handbrakeOn = Keyboard.space in teclas
+    update!(W, dt)
+    sincronizar_cuerpos!()
+    sincronizar_ruedas!()
+
+    reloj += dt
+    if reloj > 0.4
+        reloj = 0.0
+        if T.version != versionVista
+            Hobs[] = Float32.(T.altura)
+            versionVista = T.version
+        end
+        Cobs[] = colores()
+        Wobs[] = superficie_agua()
+        cob = nubes_cobertura(AMB)
+        Ncol[] = [RGBAf(0.92 - 0.4 * c, 0.92 - 0.4 * c, 0.95 - 0.35 * c, 0.85 * c) for c in cob]
+        if T.huellas.version != versionHuellas
+            sincronizar_huellas!()
+            versionHuellas = T.huellas.version
+        end
+        r = resumen(AMB)
+        mat = terrain_material_at(W, COCHE.chassis.position - V3(0.0, 0.5, 0.0))
+        hud[] = "Día $(r.dia)  $(lpad(floor(Int, r.hora), 2, '0')):$(lpad(floor(Int, (r.hora % 1) * 60), 2, '0'))   " *
+                "T $(r.temperatura) °C   viento $(r.viento) m/s   nubes $(round(Int, r.nubes * 100)) %   " *
+                "lluvia máx $(r.lluvia_max_mm_h) mm/h   humedad suelo $(r.humedad_media)   nieve $(r.nieve_media_cm) cm\n" *
+                "Coche $(round(Int, speed_kmh(COCHE))) km/h  marcha $(COCHE.gear)  agarre suelo $(round(mat.friction, digits = 2))  " *
+                "mojado $(round(COCHE.chassis.wetness, digits = 2))   huellas $(r.pisadas)   " *
+                "[W/S/A/D, ESPACIO, R tormenta, F frío, E explosión, B pelota, C cámara, T tiempo]"
+    end
+
+    # lluvia alrededor del coche
+    pc = COCHE.chassis.position
+    mmh = lluvia_en(AMB, pc.x, pc.z)
+    nieva = T.temperatura[MotorF.indice(T, pc.x), MotorF.indice_z(T, pc.z)] < 0.5
+    pts = Point3f[]
+    if mmh > 0.05
+        cnt = min(round(Int, mmh * 60), 1500)
+        largo = nieva ? 0.08f0 : 0.9f0
+        for _ in 1:cnt
+            x = pc.x + (rand() - 0.5) * 60; z = pc.z + (rand() - 0.5) * 60
+            y = altura_en(T, x, z) + rand() * 25
+            vx = AMB.viento.x * 0.05; vz = AMB.viento.z * 0.05
+            push!(pts, Point3f(x, z, y)); push!(pts, Point3f(x + vx, z + vz, y - largo))
+        end
+    end
+    gotas[] = pts
+
+    if seguir[]
+        R = COCHE.chassis.rotMatrix
+        eye = pc + R.c3 * 12 + V3(0.0, 5.0, 0.0)
+        update_cam!(ax.scene, Vec3f(eye.x, eye.z, eye.y), Vec3f(pc.x, pc.z, pc.y + 1), Vec3f(0, 0, 1))
+    end
+    sleep(0.001)
+end
