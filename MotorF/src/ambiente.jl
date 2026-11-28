@@ -54,6 +54,14 @@ mutable struct Ambiente
     # Estadística
     lluviaTotal::Float64       # m caídos (media del mapa)
     pisadas::Int
+    # Sol y sombras (ver sombras.jl)
+    latitud::Float64
+    diaAnio::Int
+    solDir::V3                 # dirección hacia el sol (unitaria)
+    luz::Matrix{Float64}       # luz directa del sol en cada celda 0..1 (pendiente, montañas, nubes)
+    sombraTerreno::Matrix{Float64}
+    solDirSombras::V3          # dirección del sol con la que se calcularon las sombras de montaña
+    versionSombras::Int
 end
 
 """
@@ -65,7 +73,7 @@ es el agua del mundo (flotación, corrientes) y el viento es el del clima.
 function Ambiente(mundo::World, terreno::Terreno; escalaTiempo::Real = 60.0, hora::Real = 9.0,
                   tempMedia::Real = 15.0, amplitudDiaria::Real = 7.0, vientoVel::Real = 6.0,
                   vientoAngulo::Real = 0.3, humedadMar::Real = 0.018, erosion::Real = 1.0,
-                  intervalo::Real = 0.1, escalaAgua::Real = 4.0)
+                  intervalo::Real = 0.1, escalaAgua::Real = 4.0, latitud::Real = 40.0, diaAnio::Integer = 172)
     n = terreno.n
     f = 4
     m = cld(n, f)
@@ -75,13 +83,16 @@ function Ambiente(mundo::World, terreno::Terreno; escalaTiempo::Real = 60.0, hor
                    Float64(humedadMar), 0.0, Float64(erosion),
                    0.5, Float64(tempMedia), CERO,
                    f, m, fill(Float64(humedadMar) * 0.7, m, m), z(), z(), z(), z(), z(), z(),
-                   Perlin(4242), Dict{Int,Float64}(), 0.0, 0)
+                   Perlin(4242), Dict{Int,Float64}(), 0.0, 0,
+                   Float64(latitud), Int(diaAnio), ARRIBA, zeros(n, n), zeros(n, n), CERO, -1)
     mundo.terrain = terreno
     mundo.waterField = terreno
     mundo.windField = amb
     mundo.collectTerrainLoads = true
     add!(mundo, amb)
     calcular_alt_gruesa!(amb)
+    actualizar_sol!(amb)
+    calcular_luz!(amb)
     return amb
 end
 
@@ -169,7 +180,7 @@ function paso_cielo!(amb::Ambiente, dtc::Float64)
     while amb.hora >= 24
         amb.hora -= 24; amb.dia += 1
     end
-    amb.sol = max(0.0, sin(π * (amb.hora - 6) / 12))
+    actualizar_sol!(amb)
     cobertura = sum(nubes_cobertura(amb)) / (m * m)
     amb.tempAire = amb.tempMedia + amb.amplitudDiaria * sin(2π * (amb.hora - 9) / 24) - 2.5 * cobertura * amb.sol +
                    1.0 * cobertura * (1 - amb.sol) - 3 * amb.lluviaForzada
@@ -235,6 +246,8 @@ function paso_cielo!(amb::Ambiente, dtc::Float64)
         amb.precip[I, K] = dtc > 0 ? p / dtc : 0.0
     end
     amb.lluviaTotal += sum(amb.precip) / (m * m) * dtc
+    # luz y sombras con el sol y las nubes de ahora
+    calcular_luz!(amb)
 end
 
 "Agua precipitable máxima de una columna de aire a temperatura T (m)."
@@ -257,10 +270,12 @@ function paso_superficie!(amb::Ambiente, dtc::Float64)
     Threads.@threads for k in 1:n
         for i in 1:n
             P = muestra(amb.precip, m, (i - 1) / f + 1, (k - 1) / f + 1) * dtc
-            T = Ta - 0.0065 * max(t.base[i, k] - t.nivelMar, 0.0)
+            sl = amb.luz[i, k]     # sol que llega de verdad aquí (sombra de montañas y nubes)
+            # al sol el suelo está más caliente, a la sombra más frío
+            T = Ta - 0.0065 * max(t.base[i, k] - t.nivelMar, 0.0) + 3.0 * sl - 1.5 * sol
             t.temperatura[i, k] = T
             esat = exp(0.06 * (T - 20))
-            ew = 6e-8 * esat * (0.3 + sol) * (1 + 0.1 * vv)     # m/s: ≈ 5 mm/día de agua libre a 20 °C
+            ew = 6e-8 * esat * (0.3 + sl) * (1 + 0.1 * vv)     # m/s: ≈ 5 mm/día de agua libre a 20 °C
             if t.oceano[i, k]
                 t.tmp1[i, k] = ew * dtc
                 t.humedad[i, k] = 1.0
@@ -274,7 +289,7 @@ function paso_superficie!(amb::Ambiente, dtc::Float64)
             end
             # deshielo de la nieve (grados-día, más rápido al sol)
             if nieve > 0 && T > 0
-                melt = min(nieve, 4.6e-7 * T * dtc * (1 + 2 * sol))
+                melt = min(nieve, 4.6e-7 * T * dtc * (1 + 2 * sl))     # en la sombra la nieve dura más
                 nieve -= melt
                 agua += melt * 0.1
             end
@@ -283,7 +298,7 @@ function paso_superficie!(amb::Ambiente, dtc::Float64)
                 fr = min(agua * 0.5, 1.2e-7 * (-T) * dtc)
                 agua -= fr; hielo += fr * 1.09
             elseif T > 0 && hielo > 0
-                mt = min(hielo, 2.5e-7 * T * dtc * (1 + sol))
+                mt = min(hielo, 2.5e-7 * T * dtc * (1 + sl))
                 hielo -= mt; agua += mt / 1.09
             end
             # infiltración (roca casi no traga; suelo helado tampoco; las raíces ayudan)
@@ -303,7 +318,7 @@ function paso_superficie!(amb::Ambiente, dtc::Float64)
             # vegetación
             bien = 0.15 < hum < 0.95 && 3 < T < 32 && agua < 0.15 && su > 0.15 && nieve < 0.05 && hielo < 0.01
             if bien
-                veg += dtc / (86400 * 4) * (1 - veg) * (0.5 + sol)
+                veg += dtc / (86400 * 4) * (1 - veg) * (0.2 + sl)     # las plantas necesitan luz
             else
                 estres = (hum < 0.08 ? 1.0 : 0.0) + (agua > 0.3 ? 2.0 : 0.0) + (T < -3 ? 0.5 : 0.0)
                 veg -= dtc / (86400 * 6) * estres * veg
@@ -418,7 +433,9 @@ function paso_cuerpos!(amb::Ambiente, dtc::Float64)
             techo = en_cueva(t, p) || raycast(w, p, ARRIBA; maxDistance = 80.0, ignore = b) !== nothing
             techo || (b.wetness = min(1.0, b.wetness + dtc * lluvia * 3e3))
         end
-        seca = dtc * 1.5e-4 * (1 + max(T, 0.0) / 10) * (1 + 0.2 * vv) * (0.3 + amb.sol)
+        # a la sombra (de una montaña, una nube, un techo u otro objeto) se seca más lento
+        solCuerpo = al_sol(amb, p, b) ? amb.sol * (1 - 0.8 * nube_hacia_sol(amb, p)) : 0.0
+        seca = dtc * 1.5e-4 * (1 + max(T, 0.0) / 10) * (1 + 0.2 * vv) * (0.3 + solCuerpo)
         b.wetness = max(0.0, b.wetness - seca)
         # si cambió el agarre (se mojó o el suelo se volvió barro/hielo), lo que dormía se re-evalúa
         if b.isSleeping
@@ -488,5 +505,7 @@ function resumen(amb::Ambiente)
             celdas_hielo = count(>(0.02), t.hielo),
             vegetacion_media = round(sum(t.vegetacion[tierra]) / nt, digits = 3),
             lluvia_total_mm = round(amb.lluviaTotal * 1000, digits = 2),
-            baldosas_huellas = length(t.huellas.tiles), pisadas = amb.pisadas)
+            baldosas_huellas = length(t.huellas.tiles), pisadas = amb.pisadas,
+            sol_grados = round(rad2deg(asin(clamp(amb.solDir.y, -1.0, 1.0))), digits = 1),
+            tierra_en_sombra = round(count(i -> tierra[i] && amb.luz[i] < 0.05, eachindex(amb.luz)) / nt, digits = 2))
 end

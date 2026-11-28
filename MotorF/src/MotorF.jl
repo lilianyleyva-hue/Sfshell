@@ -20,6 +20,7 @@ include("ruido.jl")
 include("terreno.jl")
 include("hidrologia.jl")
 include("ambiente.jl")
+include("sombras.jl")
 
 # Matemáticas
 export V3, Q, M3, CERO, ARRIBA, Q_ID, M3_ID, M3_ZERO, dot3, cross3, len, len2, normalize3,
@@ -43,5 +44,7 @@ export Perlin, noise2, noise3, fbm2, ridged2, Terreno, generar_terreno, altura_e
        color_celda, coord_x, coord_z, huella_en, paso_agua!, paso_deslizamientos!,
        Ambiente, tormenta!, resumen, crater!, explosion_con_crater!, lluvia_en, nubes_cobertura,
        paso_ambiente!, HDX, HT
+# Sol y sombras
+export direccion_sol, luz_en, al_sol, sombra_de_cuerpo, calcular_luz!
 
 end # module

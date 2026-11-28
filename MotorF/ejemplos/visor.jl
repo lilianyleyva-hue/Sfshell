@@ -7,7 +7,7 @@
 #
 # Teclas:  W/S acelerar/frenar · A/D girar · ESPACIO freno de mano
 #          R tormenta on/off · F frío/calor · E explosión delante · B soltar pelota
-#          C cámara libre/seguir · T clima más rápido/normal
+#          C cámara libre/seguir · T clima más rápido/normal · H adelantar una hora
 
 using GLMakie
 using MotorF
@@ -69,13 +69,20 @@ const N = T.n
 xs = Float32[coord_x(T, i) for i in 1:N]
 zs = Float32[coord_z(T, k) for k in 1:N]
 
-colores() = [RGBf(color_celda(T, i, k)...) for i in 1:N, k in 1:N]
+# Iluminación hecha por el motor: cielo (luz difusa) + sol directo con las sombras de montañas
+# y nubes que calcula sombras.jl. Así lo que ves es exactamente la luz que usa el clima.
+function iluminado(c, l)
+    dia = Float32(clamp(AMB.sol * 4, 0.0, 1.0))
+    k = 0.2f0 + 0.3f0 * dia + 0.85f0 * Float32(l)
+    RGBf(min(c[1] * k, 1f0), min(c[2] * k, 1f0), min(c[3] * k + 0.05f0 * (1 - dia), 1f0))
+end
+colores() = [iluminado(color_celda(T, i, k), AMB.luz[i, k]) for i in 1:N, k in 1:N]
 superficie_agua() = Float32[T.agua[i, k] > 0.02 ? T.base[i, k] + T.agua[i, k] : NaN32 for i in 1:N, k in 1:N]
 
 Hobs = Observable(Float32.(T.altura))
 Cobs = Observable(colores())
 Wobs = Observable(superficie_agua())
-surface!(ax, xs, zs, Hobs; color = Cobs)
+surface!(ax, xs, zs, Hobs; color = Cobs, shading = NoShading)
 surface!(ax, xs, zs, Wobs; color = fill(RGBAf(0.12, 0.32, 0.55, 0.65), N, N), transparency = true)
 
 # cuevas (túneles dibujados como líneas)
@@ -134,7 +141,6 @@ function sincronizar_ruedas!()
 end
 
 # huellas/roderas (baldosas finas de 25 cm)
-oscuro(c) = RGBf(0.8f0 * c[1], 0.8f0 * c[2], 0.8f0 * c[3])
 plots_huellas = Dict{Tuple{Int,Int},Any}()
 function sincronizar_huellas!()
     hu = T.huellas
@@ -147,12 +153,53 @@ function sincronizar_huellas!()
         gx = Float32[(key[1] * HT + a) * HDX for a in 0:(HT - 1)]
         gz = Float32[(key[2] * HT + b) * HDX for b in 0:(HT - 1)]
         Hh = Float32[altura_en(T, gx[a], gz[b]) + 0.01f0 for a in 1:HT, b in 1:HT]
-        col = [oscuro(color_celda(T, MotorF.indice(T, Float64(gx[a])), MotorF.indice_z(T, Float64(gz[b]))))
-               for a in 1:HT, b in 1:HT]
-        if haskey(plots_huellas, key)
-            plots_huellas[key][3][] = Hh
-        else
-            plots_huellas[key] = surface!(ax, gx, gz, Hh; color = col)
+        col = [begin
+                   ci = MotorF.indice(T, Float64(gx[a])); ck = MotorF.indice_z(T, Float64(gz[b]))
+                   iluminado(color_celda(T, ci, ck), 0.85 * AMB.luz[ci, ck])
+               end for a in 1:HT, b in 1:HT]
+        haskey(plots_huellas, key) && delete!(ax.scene, plots_huellas[key])   # rehacer con la luz de ahora
+        plots_huellas[key] = surface!(ax, gx, gz, Hh; color = col, shading = NoShading)
+    end
+end
+
+# sombras de los objetos: manchas sobre el suelo que se alargan con el sol bajo
+plots_sombras = Dict{Int,Vector{Any}}()
+function sincronizar_sombras!()
+    for b in W.bodies
+        b.kind == DYNAMIC || continue
+        lst = get!(plots_sombras, b.id) do
+            Any[mesh!(ax, Circle(Point2f(0, 0), 1f0); color = RGBAf(0, 0, 0, 0.45), transparency = true,
+                      shading = NoShading) for _ in b.colliders]
+        end
+        sombras = sombra_de_cuerpo(AMB, b)
+        for (j, p) in enumerate(lst)
+            if j <= length(sombras)
+                q, ex, ez, it = sombras[j]
+                translate!(p, Vec3f(q.x, q.z, altura_en(T, q.x, q.z) + 0.05))
+                scale!(p, Vec3f(ex * (0.6 + 0.4 * it), ez * (0.6 + 0.4 * it), 1))
+            else
+                scale!(p, Vec3f(1e-4, 1e-4, 1))     # de noche o ya a la sombra: sin mancha
+            end
+        end
+    end
+end
+
+# el sol en el cielo y el color del cielo según la hora
+sol_plot = mesh!(ax, Sphere(Point3f(0, 0, 0), 6f0); color = RGBf(1.0, 0.93, 0.6), shading = NoShading)
+fondo_ok = Ref(true)
+function sincronizar_sol!(pc)
+    s = AMB.solDir
+    p = pc + s * 300
+    translate!(sol_plot, s.y > -0.03 ? Vec3f(p.x, p.z, p.y) : Vec3f(0, 0, -5000))
+    if fondo_ok[]
+        try
+            d = Float32(clamp(AMB.sol * 3, 0.0, 1.0))
+            nb = Float32(sum(nubes_cobertura(AMB)) / AMB.m^2)
+            gris = 0.45f0 * nb
+            ax.scene.backgroundcolor[] = RGBAf(0.04f0 + (0.5f0 + gris) * d, 0.06f0 + (0.64f0 - gris * 0.2f0) * d,
+                                               0.14f0 + (0.76f0 - gris * 0.3f0) * d, 1f0)
+        catch
+            fondo_ok[] = false
         end
     end
 end
@@ -179,6 +226,8 @@ on(events(fig).keyboardbutton) do ev
             seguir[] = !seguir[]
         elseif k == Keyboard.t
             AMB.escalaTiempo = AMB.escalaTiempo < 200 ? 600.0 : 60.0
+        elseif k == Keyboard.h
+            AMB.hora = (AMB.hora + 1) % 24        # adelantar una hora: mira cómo se mueven las sombras
         end
     elseif ev.action == Keyboard.release
         delete!(teclas, ev.key)
@@ -223,9 +272,10 @@ while isopen(screen)
         hud[] = "Día $(r.dia)  $(lpad(floor(Int, r.hora), 2, '0')):$(lpad(floor(Int, (r.hora % 1) * 60), 2, '0'))   " *
                 "T $(r.temperatura) °C   viento $(r.viento) m/s   nubes $(round(Int, r.nubes * 100)) %   " *
                 "lluvia máx $(r.lluvia_max_mm_h) mm/h   humedad suelo $(r.humedad_media)   nieve $(r.nieve_media_cm) cm\n" *
+                "Sol $(r.sol_grados)°  tierra en sombra $(round(Int, r.tierra_en_sombra * 100)) %\n" *
                 "Coche $(round(Int, speed_kmh(COCHE))) km/h  marcha $(COCHE.gear)  agarre suelo $(round(mat.friction, digits = 2))  " *
                 "mojado $(round(COCHE.chassis.wetness, digits = 2))   huellas $(r.pisadas)   " *
-                "[W/S/A/D, ESPACIO, R tormenta, F frío, E explosión, B pelota, C cámara, T tiempo]"
+                "[W/S/A/D, ESPACIO, R tormenta, F frío, E explosión, B pelota, C cámara, T tiempo, H +1 hora]"
     end
 
     # lluvia alrededor del coche
@@ -244,6 +294,9 @@ while isopen(screen)
         end
     end
     gotas[] = pts
+
+    sincronizar_sombras!()
+    sincronizar_sol!(pc)
 
     if seguir[]
         R = COCHE.chassis.rotMatrix

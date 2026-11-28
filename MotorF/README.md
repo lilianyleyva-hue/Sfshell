@@ -38,7 +38,7 @@ julia -t auto --project=. ejemplos/visor.jl
 
 Teclas del visor: **W/S** acelerar/frenar · **A/D** girar · **ESPACIO** freno de mano ·
 **R** tormenta · **F** frío/calor · **E** explosión con cráter · **B** soltar pelota ·
-**C** cámara libre/seguir · **T** clima x10.
+**C** cámara libre/seguir · **T** clima x10 · **H** adelantar una hora.
 
 ## Usarlo en tu código
 
@@ -109,7 +109,18 @@ vegetación ─► crece con agua y sol, muere con sequía/inundación/helada, s
 cuerpos ─► se mojan bajo la lluvia (no bajo techo ni en cuevas), se secan con sol y viento
 coches/personas ─► roderas y huellas en barro y nieve, aplastan la hierba; la lluvia las borra
 explosiones ─► cráter en el terreno + empuje físico
+sol (hora, día, latitud) ─► sombras de montañas, nubes y objetos ─► suelo más frío a la sombra,
+    menos evaporación, la nieve y el hielo duran más en umbría, las plantas crecen menos,
+    lo mojado tarda más en secarse
 ```
+
+### Sombras
+
+`src/sombras.jl` calcula el sol real (`direccion_sol(hora, diaAnio, latitud)`) y la luz de cada
+punto: pendiente × sombra de las montañas (con penumbra suave) × sombra de las nubes (cae
+desplazada según dónde está el sol). `al_sol(amb, p)` dice si algo tapa el sol a un punto
+(montaña, techo, otro objeto, cueva) y `sombra_de_cuerpo(amb, b)` da la sombra de cada objeto
+sobre el suelo. Configura `Ambiente(...; latitud = 40.0, diaAnio = 172)`.
 
 ## Archivos
 
@@ -126,3 +137,4 @@ explosiones ─► cráter en el terreno + empuje físico
 | `src/terreno.jl` | generador: relieve, suelo, cuevas, huellas, materiales |
 | `src/hidrologia.jl` | agua que corre, erosión, deslizamientos |
 | `src/ambiente.jl` | clima y acoplamiento con la física |
+| `src/sombras.jl` | sol, luz y sombras (montañas, nubes, objetos) |

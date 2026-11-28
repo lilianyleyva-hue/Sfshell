@@ -95,3 +95,23 @@ end
     r = resumen(amb)
     @test r.lluvia_total_mm > 0
 end
+
+@testset "Sol y sombras" begin
+    s = direccion_sol(12.0, 172, 40.0)                 # mediodía de verano a 40° N
+    @test isapprox(rad2deg(asin(s.y)), 73.4; atol = 0.5)
+    @test s.z > 0                                      # el sol está al sur
+    @test direccion_sol(8.0, 172, 40.0).x > 0          # por la mañana, al este
+    @test direccion_sol(0.0, 172, 40.0).y < 0          # de noche, bajo el horizonte
+
+    t = generar_terreno(n = 64, dx = 3.0, semilla = 5, pasosErosion = 10, numCuevas = 0, verbose = false)
+    w = World()
+    amb = Ambiente(w, t; hora = 7.0)                   # sol bajo: sombras largas
+    @test maximum(amb.luz) > 0.3
+    @test any(amb.sombraTerreno .> 0.5)                # las montañas dan sombra
+    caja = add!(w, Body(BoxShape(V3(1.0, 1.0, 1.0)); position = V3(0, altura_en(t, 0, 0) + 1.1, 0)))
+    step!(w, 1 / 120)
+    amb.hora = 23.0
+    MotorF.actualizar_sol!(amb); calcular_luz!(amb)
+    @test maximum(amb.luz) == 0                        # de noche no hay sol
+    @test isempty(sombra_de_cuerpo(amb, caja))
+end
