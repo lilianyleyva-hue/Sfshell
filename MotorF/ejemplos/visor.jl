@@ -11,6 +11,8 @@
 
 using GLMakie
 using MotorF
+# GLMakie también exporta `update!`: usamos explícitamente los de MotorF
+using MotorF: update!, add!, remove!, step!
 const MK = GLMakie.Makie
 
 # ───────────── Mundo ─────────────
