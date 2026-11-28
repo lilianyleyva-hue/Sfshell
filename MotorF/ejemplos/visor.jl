@@ -69,14 +69,19 @@ const N = T.n
 xs = Float32[coord_x(T, i) for i in 1:N]
 zs = Float32[coord_z(T, k) for k in 1:N]
 
-# Iluminación hecha por el motor: cielo (luz difusa) + sol directo con las sombras de montañas
-# y nubes que calcula sombras.jl. Así lo que ves es exactamente la luz que usa el clima.
-function iluminado(c, l)
-    dia = Float32(clamp(AMB.sol * 4, 0.0, 1.0))
-    k = 0.2f0 + 0.3f0 * dia + 0.85f0 * Float32(l)
-    RGBf(min(c[1] * k, 1f0), min(c[2] * k, 1f0), min(c[3] * k + 0.05f0 * (1 - dia), 1f0))
+# Iluminación hecha por el motor (sombras.jl): luz del cielo × oclusión ambiental + luz del sol
+# × (pendiente, sombra de montañas con penumbra, sombra de nubes). Lo que ves es la misma luz
+# que usa el clima para calentar, evaporar y derretir.
+println("Calculando oclusión ambiental (valles y grietas más oscuros)...")
+const AO = Ref(oclusion_ambiental(T))
+const AO_VERSION = Ref(T.version)
+function colores()
+    if T.version - AO_VERSION[] > 200       # el terreno cambió mucho (erosión, deslaves, cráteres)
+        AO[] = oclusion_ambiental(T); AO_VERSION[] = T.version
+    end
+    cc, cs = iluminacion(AMB); ao = AO[]
+    return [RGBf(color_iluminado(color_celda(T, i, k), AMB.luz[i, k], ao[i, k], cc, cs)...) for i in 1:N, k in 1:N]
 end
-colores() = [iluminado(color_celda(T, i, k), AMB.luz[i, k]) for i in 1:N, k in 1:N]
 superficie_agua() = Float32[T.agua[i, k] > 0.02 ? T.base[i, k] + T.agua[i, k] : NaN32 for i in 1:N, k in 1:N]
 
 Hobs = Observable(Float32.(T.altura))
@@ -153,44 +158,79 @@ function sincronizar_huellas!()
         gx = Float32[(key[1] * HT + a) * HDX for a in 0:(HT - 1)]
         gz = Float32[(key[2] * HT + b) * HDX for b in 0:(HT - 1)]
         Hh = Float32[altura_en(T, gx[a], gz[b]) + 0.01f0 for a in 1:HT, b in 1:HT]
+        cc, cs = iluminacion(AMB)
         col = [begin
                    ci = MotorF.indice(T, Float64(gx[a])); ck = MotorF.indice_z(T, Float64(gz[b]))
-                   iluminado(color_celda(T, ci, ck), 0.85 * AMB.luz[ci, ck])
+                   RGBf(color_iluminado(color_celda(T, ci, ck), AMB.luz[ci, ck], 0.9 * AO[][ci, ck], cc, cs)...)
                end for a in 1:HT, b in 1:HT]
         haskey(plots_huellas, key) && delete!(ax.scene, plots_huellas[key])   # rehacer con la luz de ahora
         plots_huellas[key] = surface!(ax, gx, gz, Hh; color = col, shading = NoShading)
     end
 end
 
-# sombras de los objetos: manchas sobre el suelo que se alargan con el sol bajo
-plots_sombras = Dict{Int,Vector{Any}}()
+# Sombras de los objetos con su FORMA REAL: la silueta (caja, esfera, cápsula, ruedas) se proyecta
+# por el rayo de sol sobre el terreno (se adapta a cuestas y bultos). Centro y umbra oscuros,
+# penumbra que se difumina hasta desaparecer; más ancha cuanto más alto está el objeto.
+const KS = 48
+const CARAS_SOMBRA = let F = zeros(Int, 3 * KS, 3)
+    for j in 1:KS
+        j2 = j % KS + 1
+        F[j, :] = [1, 1 + j, 1 + j2]                              # umbra (abanico)
+        F[KS + 2 * j - 1, :] = [1 + j, 1 + KS + j, 1 + KS + j2]   # penumbra (anillo)
+        F[KS + 2 * j, :] = [1 + j, 1 + KS + j2, 1 + j2]
+    end
+    F
+end
+const TINTE = (0.02f0, 0.035f0, 0.09f0)       # la sombra recibe luz azul del cielo: nunca es negra
+const SIN_SOMBRA = fill(RGBAf(0, 0, 0, 0), 2 * KS + 1)
+plots_sombras = Dict{Int,Any}()
 function sincronizar_sombras!()
     for b in W.bodies
         b.kind == DYNAMIC || continue
-        lst = get!(plots_sombras, b.id) do
-            Any[mesh!(ax, Circle(Point2f(0, 0), 1f0); color = RGBAf(0, 0, 0, 0.45), transparency = true,
-                      shading = NoShading) for _ in b.colliders]
+        vo, co = get!(plots_sombras, b.id) do
+            v = Observable(fill(Point3f(0, 0, -5000), 2 * KS + 1))
+            c = Observable(copy(SIN_SOMBRA))
+            mesh!(ax, v, CARAS_SOMBRA; color = c, transparency = true, shading = NoShading)
+            (v, c)
         end
-        sombras = sombra_de_cuerpo(AMB, b)
-        for (j, p) in enumerate(lst)
-            if j <= length(sombras)
-                q, ex, ez, it = sombras[j]
-                translate!(p, Vec3f(q.x, q.z, altura_en(T, q.x, q.z) + 0.05))
-                scale!(p, Vec3f(ex * (0.6 + 0.4 * it), ez * (0.6 + 0.4 * it), 1))
-            else
-                scale!(p, Vec3f(1e-4, 1e-4, 1))     # de noche o ya a la sombra: sin mancha
-            end
+        pts = puntos_silueta(AMB, b)
+        b === COCHE.chassis && append!(pts, puntos_ruedas(COCHE))
+        sm = sombra_poligono(AMB, pts; K = KS)
+        if sm === nothing
+            co[] = SIN_SOMBRA
+            continue
         end
+        centro, umbra, pen, a = sm
+        verts = Vector{Point3f}(undef, 2 * KS + 1)
+        verts[1] = disp(centro)
+        for j in 1:KS
+            verts[1 + j] = disp(umbra[j]); verts[1 + KS + j] = disp(pen[j])
+        end
+        af = Float32(a)
+        vo[] = verts
+        co[] = [i <= KS + 1 ? RGBAf(TINTE..., af) : RGBAf(TINTE..., 0f0) for i in 1:(2 * KS + 1)]
     end
 end
 
 # el sol en el cielo y el color del cielo según la hora
 sol_plot = mesh!(ax, Sphere(Point3f(0, 0, 0), 6f0); color = RGBf(1.0, 0.93, 0.6), shading = NoShading)
 fondo_ok = Ref(true)
+luces_ok = Ref(true)
 function sincronizar_sol!(pc)
     s = AMB.solDir
     p = pc + s * 300
     translate!(sol_plot, s.y > -0.03 ? Vec3f(p.x, p.z, p.y) : Vec3f(0, 0, -5000))
+    if luces_ok[]
+        # los objetos 3D se iluminan con el mismo sol y cielo que el terreno
+        try
+            cc, cs = iluminacion(AMB)
+            MK.set_directional_light!(ax.scene; direction = Vec3f(-s.x, -s.z, -s.y), color = RGBf(cs...),
+                                      camera_relative = false)
+            MK.set_ambient_light!(ax.scene, RGBf(cc...))
+        catch
+            luces_ok[] = false
+        end
+    end
     if fondo_ok[]
         try
             d = Float32(clamp(AMB.sol * 3, 0.0, 1.0))

@@ -122,6 +122,13 @@ desplazada según dónde está el sol). `al_sol(amb, p)` dice si algo tapa el so
 (montaña, techo, otro objeto, cueva) y `sombra_de_cuerpo(amb, b)` da la sombra de cada objeto
 sobre el suelo. Configura `Ambiente(...; latitud = 40.0, diaAnio = 172)`.
 
+Iluminación realista: cada punto recibe luz del **cielo** (difusa y azulada, menor en valles y
+grietas por la oclusión ambiental) y luz del **sol** (blanca a mediodía, anaranjada al
+amanecer/atardecer). Una sombra es "solo luz del cielo": azulada, nunca negra, y casi
+invisible cuando está nublado. Las sombras de los objetos tienen su **forma real**
+(`sombra_poligono`): la silueta se proyecta por el rayo de sol sobre el terreno, con umbra nítida
+y penumbra que se ensancha con la distancia (el sol mide 0.53°).
+
 ## Archivos
 
 | Archivo | Contenido |

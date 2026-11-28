@@ -114,4 +114,18 @@ end
     MotorF.actualizar_sol!(amb); calcular_luz!(amb)
     @test maximum(amb.luz) == 0                        # de noche no hay sol
     @test isempty(sombra_de_cuerpo(amb, caja))
+    @test sombra_poligono(amb, puntos_silueta(amb, caja)) === nothing
+    # de día la caja da una sombra con su forma, del lado contrario al sol
+    amb.hora = 10.0
+    MotorF.actualizar_sol!(amb); calcular_luz!(amb)
+    sm = sombra_poligono(amb, puntos_silueta(amb, caja))
+    if sm !== nothing
+        centro, umbra, pen, a = sm
+        @test length(umbra) == 48
+        @test 0 < a <= 1
+        @test dot3(centro - caja.position, amb.solDir) < 0
+    end
+    @test MotorF.casco_convexo([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)]) |> length == 4
+    ao = oclusion_ambiental(t)
+    @test all(0 .<= ao .<= 1)
 end

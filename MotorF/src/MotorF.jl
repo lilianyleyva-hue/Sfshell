@@ -45,6 +45,7 @@ export Perlin, noise2, noise3, fbm2, ridged2, Terreno, generar_terreno, altura_e
        Ambiente, tormenta!, resumen, crater!, explosion_con_crater!, lluvia_en, nubes_cobertura,
        paso_ambiente!, HDX, HT
 # Sol y sombras
-export direccion_sol, luz_en, al_sol, sombra_de_cuerpo, calcular_luz!
+export direccion_sol, luz_en, al_sol, sombra_de_cuerpo, calcular_luz!, iluminacion, oclusion_ambiental,
+       color_iluminado, puntos_silueta, puntos_ruedas, sombra_poligono
 
 end # module
