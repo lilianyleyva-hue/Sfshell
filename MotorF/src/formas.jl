@@ -180,6 +180,14 @@ mutable struct Body
     onCollision::Any          # nothing o (cuerpo, ContactInfo) -> ...
     wetness::Float64          # 0 seco … 1 empapado (lluvia, charcos, barro, ríos)
     userData::Any
+    # Química y calor (ver quimica.jl)
+    sustancia::Symbol         # :madera_seca, :fruta, :roca, :carne... (propiedades térmicas y químicas)
+    temperatura::Float64      # °C
+    combustible::Float64      # kg que pueden arder
+    ardiendo::Bool
+    carbonizado::Float64      # 0..1
+    estado::Float64           # 0..1 deterioro (fruta que se pudre, etc.)
+    tipo::String              # nombre libre para el dibujo (p. ej. "chimpance", "fruta", "roca")
 
     function Body(name::String, kind::BodyType, position::V3, orientation::Q)
         b = new()
@@ -200,6 +208,8 @@ mutable struct Body
         b.renderPosition = position; b.renderOrientation = orientation
         b.groundContactNormal = nothing; b.onCollision = nothing
         b.wetness = 0.0; b.userData = nothing
+        b.sustancia = :generica; b.temperatura = 15.0; b.combustible = 0.0
+        b.ardiendo = false; b.carbonizado = 0.0; b.estado = 0.0; b.tipo = ""
         return b
     end
 end

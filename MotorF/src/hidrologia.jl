@@ -152,7 +152,7 @@ function paso_deslizamientos!(t::Terreno, dt::Float64)
     for k in 2:(n - 1), i in 2:(n - 1)
         t.oceano[i, k] && continue
         b = t.base[i, k]
-        tanS = 0.8 - 0.45 * t.humedad[i, k] + 0.25 * t.vegetacion[i, k]
+        tanS = 0.8 - 0.45 * t.humedad[i, k] + 0.25 * t.vegetacion[i, k] + 0.3 * t.dosel[i, k]   # raíces
         tanN = t.temperatura[i, k] > 0 ? 0.55 : 0.95
         su = t.suelo[i, k]; nv = t.nieve[i, k]
         for (a, c) in ((i + 1, k), (i - 1, k), (i, k + 1), (i, k - 1))

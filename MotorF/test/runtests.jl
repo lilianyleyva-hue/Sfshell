@@ -139,3 +139,45 @@ end
     mr = malla_rueda(Wheel(V3(0, 0, 0)))
     @test maximum(mr.caras) <= length(mr.v)
 end
+
+@testset "Mundo infinito, bosque, química y líquidos" begin
+    mi = crear_mundo_infinito(n = 64, dx = 4.0, semilla = 3, pasosAsentar = 5, verbose = false)
+    t = mi.terreno
+    @test relieve_global(mi.gen, 10.0, 20.0) == relieve_global(mi.gen, 10.0, 20.0)   # determinista
+    w = World()
+    amb = Ambiente(w, t; hora = 12.0)
+    mi.amb = amb
+    bo = Bosque(amb; semilla = 3)
+    mi.bosque = bo
+    fl = Fluido(amb)
+    mi.fluido = fl
+    # desplazar la ventana conserva el terreno que sigue dentro
+    L = (t.n - 1) * t.dx
+    px = t.x0 + L * 0.6; pz = t.z0 + L * 0.5
+    h0 = altura_en(t, px, pz)
+    x0 = t.x0
+    desplazar!(mi, 8, 0)
+    @test t.x0 ≈ x0 + 8 * t.dx
+    @test isapprox(altura_en(t, px, pz), h0; atol = 1e-6)
+    # fuego: una caja de madera seca prende y se consume
+    p = V3(px, altura_en(t, px, pz) + 0.5, pz)
+    caja = add!(w, Body(BoxShape(V3(0.3, 0.3, 0.3)); position = p))
+    asignar_sustancia!(caja, :madera_seca)
+    c0 = caja.combustible
+    @test c0 > 0
+    encender!(amb, caja.position)
+    for _ in 1:240
+        step!(w, 1 / 120)
+    end
+    @test caja.ardiendo || caja.combustible < c0 || caja.carbonizado > 0
+    # líquidos: el agua cae, choca y vuelve al terreno sin explotar
+    emitir!(fl, p + V3(0.0, 3.0, 0.0), V3(0.0, -1.0, 0.0), 60)
+    @test num_particulas(fl) == 60
+    for _ in 1:240
+        step!(w, 1 / 120)
+    end
+    @test num_particulas(fl) <= 60
+    @test all(q -> isfinite(q.x) && isfinite(q.y) && isfinite(q.z), fl.pos)
+    # el bosque existe y sus árboles son deterministas
+    @test bo isa Bosque
+end

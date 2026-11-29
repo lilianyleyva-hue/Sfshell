@@ -21,6 +21,11 @@ include("terreno.jl")
 include("hidrologia.jl")
 include("ambiente.jl")
 include("sombras.jl")
+include("quimica.jl")
+include("infinito.jl")
+include("bosque.jl")
+include("fluidos.jl")
+include("puente.jl")
 
 # Matemáticas
 export V3, Q, M3, CERO, ARRIBA, Q_ID, M3_ID, M3_ZERO, dot3, cross3, len, len2, normalize3,
@@ -48,5 +53,16 @@ export Perlin, noise2, noise3, fbm2, ridged2, Terreno, generar_terreno, altura_e
 export direccion_sol, luz_en, al_sol, sombra_de_cuerpo, calcular_luz!, iluminacion, oclusion_ambiental,
        color_iluminado, puntos_silueta, puntos_ruedas, sombra_poligono, sombra_contacto,
        Malla, malla_cuerpo, malla_rueda, visibilidad_sol, iluminar_vertices!
+# Química, calor y fuego
+export Sustancia, SUSTANCIAS, sustancia, asignar_sustancia!, encender!, paso_quimica!, FuenteCalor
+# Mundo infinito
+export GenMundo, MundoInfinito, crear_mundo_infinito, seguir!, desplazar!, relieve_global, origen_render,
+       dentro_ventana
+# Bosque
+export Especie, ESPECIES, Arbol, Bosque, arboles_cerca, arbol_de, sacudir!, tomar_fruta!, soltar_fruta!, derribar!
+# Líquidos
+export Fluido, emitir!, verter!, num_particulas
+# Simulación completa y Godot
+export Simulacion, crear_simulacion, avanzar!, Puente, registrar_comando!, paso_puente!
 
 end # module

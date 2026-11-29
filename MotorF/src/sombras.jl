@@ -62,7 +62,6 @@ function calcular_sombras_terreno!(amb::Ambiente)
     sube = s.y / hd                     # cuánto sube el rayo por metro horizontal
     hmax = maximum(t.altura)
     paso = t.dx
-    L = -t.x0
     Threads.@threads for k in 1:n
         for i in 1:n
             x = coord_x(t, i); z = coord_z(t, k)
@@ -73,7 +72,7 @@ function calcular_sombras_terreno!(amb::Ambiente)
                 hr = h0 + sube * d
                 hr > hmax && break
                 px = x + dirx * d; pz = z + dirz * d
-                (abs(px) > L || abs(pz) > L) && break
+                dentro_ventana(t, px, pz) || break
                 margen = min(margen, (hr - bilineal(t.altura, t, px, pz)) / d)
                 margen < -0.05 && break
                 d += paso
@@ -105,7 +104,7 @@ function calcular_luz!(amb::Ambiente)
             h = t.altura[i, k]
             tt = (hN - h) / s.y
             nub = cobertura_en(amb, coord_x(t, i) + s.x * tt, coord_z(t, k) + s.z * tt)
-            amb.luz[i, k] = lam * (1 - amb.sombraTerreno[i, k]) * (1 - 0.8 * nub)
+            amb.luz[i, k] = lam * (1 - amb.sombraTerreno[i, k]) * (1 - 0.8 * nub) * (1 - 0.85 * t.doselSombra[i, k])
         end
     end
     return amb
@@ -192,7 +191,6 @@ function oclusion_ambiental(t::Terreno; radio::Float64 = 40.0)
     n = t.n
     ao = ones(n, n)
     dirs = [(cos(a), sin(a)) for a in (0:7) .* (π / 4)]
-    L = -t.x0
     Threads.@threads for k in 1:n
         for i in 1:n
             h0 = t.altura[i, k]; x = coord_x(t, i); z = coord_z(t, k)
@@ -202,7 +200,7 @@ function oclusion_ambiental(t::Terreno; radio::Float64 = 40.0)
                 d = t.dx
                 while d <= radio
                     px = x + ddx * d; pz = z + ddz * d
-                    (abs(px) > L || abs(pz) > L) && break
+                    dentro_ventana(t, px, pz) || break
                     mx = max(mx, (bilineal(t.altura, t, px, pz) - h0) / d)
                     d += t.dx
                 end

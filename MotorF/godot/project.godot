@@ -1,0 +1,22 @@
+; Proyecto de Godot 4 que DIBUJA el mundo de MotorF (la simulación corre en Julia).
+config_version=5
+
+[application]
+
+config/name="Bosque Vivo"
+run/main_scene="res://principal.tscn"
+config/features=PackedStringArray("4.2", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+
+[rendering]
+
+anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/screen_space_aa=1
+lights_and_shadows/directional_shadow/size=8192
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=4
+lights_and_shadows/positional_shadow/soft_shadow_filter_quality=3
+environment/defaults/default_clear_color=Color(0.5, 0.65, 0.85, 1)

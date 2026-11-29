@@ -62,6 +62,11 @@ mutable struct Ambiente
     sombraTerreno::Matrix{Float64}
     solDirSombras::V3          # dirección del sol con la que se calcularon las sombras de montaña
     versionSombras::Int
+    # Bosque, líquidos y química (ver bosque.jl, fluidos.jl, quimica.jl)
+    bosque::Any
+    fluido::Any
+    eventos::Vector{Any}       # (:rayo, p), (:prende, p), (:salpica, p)... para el dibujo y para tus IAs
+    fuentesCalor::Any
 end
 
 """
@@ -84,7 +89,8 @@ function Ambiente(mundo::World, terreno::Terreno; escalaTiempo::Real = 60.0, hor
                    0.5, Float64(tempMedia), CERO,
                    f, m, fill(Float64(humedadMar) * 0.7, m, m), z(), z(), z(), z(), z(), z(),
                    Perlin(4242), Dict{Int,Float64}(), 0.0, 0,
-                   Float64(latitud), Int(diaAnio), ARRIBA, zeros(n, n), zeros(n, n), CERO, -1)
+                   Float64(latitud), Int(diaAnio), ARRIBA, zeros(n, n), zeros(n, n), CERO, -1,
+                   nothing, nothing, Any[], Any[])
     mundo.terrain = terreno
     mundo.waterField = terreno
     mundo.windField = amb
@@ -134,6 +140,11 @@ function wind_field_at(amb::Ambiente, p::V3)
     zz = max(p.y - h, 0.05)
     capa = clamp(log(zz / 0.03) / log(10 / 0.03), 0.2, 1.0)   # perfil logarítmico del viento
     rafaga = 1 + 0.35 * noise2(amb.ruido, amb.mundo.time * 0.7 + p.x * 0.02, p.z * 0.02)
+    # dentro del bosque, bajo las copas, el viento es mucho más débil
+    L = t.n * t.dx
+    if t.x0 <= p.x <= t.x0 + L && t.z0 <= p.z <= t.z0 + L && zz < 20
+        rafaga *= 1 - 0.6 * t.dosel[indice(t, p.x), indice_z(t, p.z)]
+    end
     return amb.viento * (kAlt * capa * rafaga)
 end
 
@@ -160,6 +171,8 @@ function paso_ambiente!(amb::Ambiente, real::Float64)
     aplicar_cargas!(amb)
     relajar_huellas!(amb, dtc)
     paso_cuerpos!(amb, dtc)
+    paso_quimica!(amb, real, dtc)
+    amb.bosque === nothing || paso_bosque!(amb.bosque, amb, real, dtc)
     # la forma cambió → la física despierta lo que estaba encima
     i1, k1, i2, k2 = actualizar_altura!(t)
     if i2 > 0
@@ -269,7 +282,7 @@ function paso_superficie!(amb::Ambiente, dtc::Float64)
     Ta = amb.tempAire
     Threads.@threads for k in 1:n
         for i in 1:n
-            P = muestra(amb.precip, m, (i - 1) / f + 1, (k - 1) / f + 1) * dtc
+            P = muestra(amb.precip, m, (i - 1) / f + 1, (k - 1) / f + 1) * dtc * (1 - 0.35 * t.dosel[i, k])
             sl = amb.luz[i, k]     # sol que llega de verdad aquí (sombra de montañas y nubes)
             # al sol el suelo está más caliente, a la sombra más frío
             T = Ta - 0.0065 * max(t.base[i, k] - t.nivelMar, 0.0) + 3.0 * sl - 1.5 * sol
@@ -420,11 +433,10 @@ function paso_cuerpos!(amb::Ambiente, dtc::Float64)
     t = amb.terreno
     w = amb.mundo
     vv = len(amb.viento)
-    L = -t.x0
     for b in w.bodies
         b.kind == DYNAMIC || continue
         p = b.position
-        (abs(p.x) > L || abs(p.z) > L) && continue
+        dentro_ventana(t, p.x, p.z) || continue
         i = indice(t, p.x); k = indice_z(t, p.z)
         T = t.temperatura[i, k]
         lluvia = amb.precip[gruesa(amb, i), gruesa(amb, k)]

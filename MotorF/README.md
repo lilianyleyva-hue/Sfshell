@@ -18,7 +18,29 @@ julia --version             # 1.9 o más nuevo
 sudo apt install libgl1 libglu1-mesa mesa-utils
 ```
 
-## Ejecutar
+## Modo completo: mundo infinito + Godot (recomendado)
+
+Julia simula todo (física, química, líquidos, clima, bosque infinito) y **Godot 4** lo dibuja
+con técnicas de juegos AAA (sombras por GPU con penumbra real, iluminación global, reflejos,
+niebla volumétrica, miles de árboles instanciados, partículas). Se comunican por red local.
+
+```bash
+# 1) Instala Godot 4.2 o más nuevo (https://godotengine.org, versión "Standard", funciona en Debian)
+# 2) Terminal 1: la simulación
+cd MotorF
+julia -t auto --project=. ejemplos/servidor.jl
+# 3) Abre Godot → Importar → MotorF/godot/project.godot → F5
+#    (o desde terminal: godot --path godot)
+```
+
+En Godot: clic derecho + ratón para mirar, WASD/QE para moverse (Shift rápido), **R** tormenta,
+**T** tiempo x20, **H** +1 hora, **F** prender fuego donde miras, **G** echar agua, **B** caja,
+**P** piedra, **X** talar árbol, **Y** sacudir árbol (caen frutas).
+
+- `docs/EXTENDER.md`: cómo poner **sus IAs y sus cuerpos** (chimpancés).
+- `docs/TECNICAS_AAA.md`: qué técnicas de juegos AAA se usan y dónde.
+
+## Ejecutar (modo solo Julia)
 
 ```bash
 cd MotorF
@@ -149,3 +171,9 @@ que está apoyado hay sombra de contacto, que se ve incluso nublado.
 | `src/hidrologia.jl` | agua que corre, erosión, deslizamientos |
 | `src/ambiente.jl` | clima y acoplamiento con la física |
 | `src/sombras.jl` | sol, luz y sombras (montañas, nubes, objetos) |
+| `src/quimica.jl` | sustancias con propiedades reales, calor, fuego, rayos, pudrición |
+| `src/infinito.jl` | mundo infinito (ventana deslizante, deltas, cuerpos congelados) |
+| `src/bosque.jl` | bosque: árboles con física, frutas, fuego, sombra y lluvia bajo las copas |
+| `src/fluidos.jl` | agua como líquido (partículas PBF) acoplada a ríos y objetos |
+| `src/puente.jl` | simulación completa + protocolo con Godot |
+| `godot/` | proyecto de Godot 4 que dibuja el mundo |

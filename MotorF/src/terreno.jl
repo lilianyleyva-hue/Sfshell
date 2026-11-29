@@ -120,6 +120,12 @@ mutable struct Terreno
     huellas::Huellas
     ruido::Perlin
     version::Int                 # sube cuando cambia la forma (para redibujar)
+    # Bosque, fuego y mundo infinito
+    dosel::Matrix{Float64}       # cobertura de copas de árboles 0..1 (lluvia, viento, raíces)
+    doselSombra::Matrix{Float64} # sombra de las copas proyectada según el sol
+    fuego::Matrix{Float64}       # intensidad del fuego en la celda 0..1
+    ceniza::Matrix{Float64}      # 0..1 suelo quemado
+    gen::Any                     # generador del mundo infinito (o nothing si es un mapa fijo)
 end
 
 @inline coord_x(t::Terreno, i::Int) = t.x0 + (i - 1) * t.dx
@@ -163,6 +169,10 @@ function altura_y_gradiente(t::Terreno, x::Float64, z::Float64)
 end
 
 altura_en(t::Terreno, x::Real, z::Real) = altura_y_gradiente(t, Float64(x), Float64(z))[1]
+
+"¿(x, z) está dentro de la zona simulada del terreno (la ventana, en un mundo infinito)?"
+@inline dentro_ventana(t::Terreno, x::Real, z::Real; margen::Real = 0.0) =
+    t.x0 + margen <= x <= t.x0 + (t.n - 1) * t.dx - margen && t.z0 + margen <= z <= t.z0 + (t.n - 1) * t.dx - margen
 
 # ───────────────────────── Interfaz con el motor de física ─────────────────────────
 
@@ -281,7 +291,8 @@ function Terreno(n::Int, dx::Float64, nivelMar::Float64, semilla::Int)
                    z(), z(), z(), z(), z(), z(), z(), z(), fill(15.0, n, n),
                    z(), z(), z(), z(), z(), z(),
                    z(), z(), falses(n, n), falses(n, n), z(), z(),
-                   Cuevas(), Huellas(), Perlin(semilla), 0)
+                   Cuevas(), Huellas(), Perlin(semilla), 0,
+                   z(), z(), z(), z(), nothing)
 end
 
 """
@@ -418,8 +429,14 @@ function generar_cuevas!(t::Terreno, num::Int, semilla::Int)
         push!(cola, (V3(x, y, z), rand(rng) * 2π, entrada ? -0.45 : 0.0, 2.0 + rand(rng) * 2.0,
                      rand(rng, 50:130), entrada))
     end
+    excavar_cola!(t, rng, P3, cola, num * 160)
+end
+
+"Excava los túneles de la cola (gusanos de Perlin). Usado por el mapa fijo y el mundo infinito."
+function excavar_cola!(t::Terreno, rng, P3::Perlin, cola, maxTramos::Int)
+    n = t.n
     tramos = 0
-    while !isempty(cola) && tramos < num * 160
+    while !isempty(cola) && tramos < maxTramos
         pos, yaw, pitch, r, pasos, entrada = popfirst!(cola)
         for s in 1:pasos
             nx = noise3(P3, pos.x * 0.03, pos.y * 0.03, pos.z * 0.03)
@@ -436,7 +453,7 @@ function generar_cuevas!(t::Terreno, num::Int, semilla::Int)
             dir = V3(cos(yaw) * cos(pitch), sin(pitch), sin(yaw) * cos(pitch))
             sig = pos + dir * 3.0
             # dentro del mapa
-            if abs(sig.x) > -t.x0 - 10 || abs(sig.z) > -t.z0 - 10
+            if !dentro_ventana(t, sig.x, sig.z; margen = 10.0)
                 break
             end
             r = clamp(r + noise3(P3, pos.x * 0.07, 9.0, pos.z * 0.07) * 0.4, 1.4, 5.0)
