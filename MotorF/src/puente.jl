@@ -225,12 +225,31 @@ function enviar_terreno!(p::Puente)
             col[j + 1] = u8c(r); col[j + 2] = u8c(g); col[j + 3] = u8c(b); col[j + 4] = u8c(mojado)
         end
         write(io, col)
+        # Superficie del agua para el dibujo. Solo se dibuja agua de verdad (≥ 4 cm): la lámina fina
+        # de después de la lluvia ya se ve como suelo mojado y brillante. Junto a la orilla, la
+        # superficie sigue PLANA al nivel del agua vecina y se mete bajo el terreno, así el borde
+        # lo corta el propio suelo (orilla limpia, sin paredes ni escalones).
+        MIN = 0.04
         ag = Vector{Float32}(undef, 4 * n * n)
         for k in 1:n, i in 1:n
             j = 4 * ((k - 1) * n + (i - 1))
             d = t.agua[i, k]
-            ag[j + 1] = d > 0.015 ? t.base[i, k] + d : t.base[i, k] - 1.0
-            ag[j + 2] = d; ag[j + 3] = t.vx[i, k]; ag[j + 4] = t.vz[i, k]
+            if d > MIN
+                ag[j + 1] = t.base[i, k] + d; ag[j + 2] = d
+            else
+                vecino = -Inf
+                for a in -1:1, b in -1:1
+                    ii = i + a; kk = k + b
+                    (1 <= ii <= n && 1 <= kk <= n) || continue
+                    t.agua[ii, kk] > MIN && (vecino = max(vecino, t.base[ii, kk] + t.agua[ii, kk]))
+                end
+                if vecino > -Inf
+                    ag[j + 1] = vecino; ag[j + 2] = 0.01      # orilla: se dibuja, la tapa el terreno
+                else
+                    ag[j + 1] = t.base[i, k] - 1.0; ag[j + 2] = 0.0
+                end
+            end
+            ag[j + 3] = t.vx[i, k]; ag[j + 4] = t.vz[i, k]
         end
         write(io, ag)
     end)
