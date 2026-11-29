@@ -8,7 +8,12 @@
 shader_type spatial;
 render_mode cull_disabled, depth_draw_always;
 
-uniform sampler2D agua_tex : filter_linear, repeat_disable;   // r: nivel, g: profundidad, b: vx, a: vz
+// Julia manda el agua 10 veces por segundo; aquí se mezcla el estado anterior (a) con el nuevo (b)
+// para que se mueva suave a 60 fps (interpolación temporal en la GPU).
+uniform sampler2D agua_a : filter_linear, repeat_disable;   // r: nivel sobre el suelo, g: profundidad, b: vx, a: vz
+uniform sampler2D agua_b : filter_linear, repeat_disable;
+uniform sampler2D alturas : filter_linear, repeat_disable;
+uniform float mezcla = 1.0;
 uniform sampler2D olas : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D pantalla : hint_screen_texture, filter_linear_mipmap;
 uniform sampler2D profundidad : hint_depth_texture, filter_nearest;
@@ -24,8 +29,8 @@ varying vec3 pos_mundo;
 void vertex() {
 	vec2 uv = VERTEX.xz / tam + 0.5;
 	vec2 uvt = (uv * (n - 1.0) + 0.5) / n;
-	vec4 a = texture(agua_tex, uvt);
-	VERTEX.y = a.r;
+	vec4 a = mix(texture(agua_a, uvt), texture(agua_b, uvt), mezcla);
+	VERTEX.y = texture(alturas, uvt).r + a.r;
 	prof = a.g;
 	flujo = a.ba;
 	pos_mundo = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;

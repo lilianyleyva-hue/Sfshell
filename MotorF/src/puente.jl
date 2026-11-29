@@ -63,6 +63,7 @@ const MSG_AMBIENTE = 0x07
 const MSG_FUEGOS = 0x08
 const MSG_FLUIDO = 0x09
 const MSG_EVENTOS = 0x0a
+const MSG_AGUA = 0x0b
 
 mutable struct Puente
     sim::Simulacion
@@ -76,6 +77,7 @@ mutable struct Puente
     relojTerreno::Float64
     relojBosque::Float64
     relojFuegos::Float64
+    climaEnviado::Float64
     origen::V3
     foco::V3
     forzar::Bool
@@ -90,7 +92,7 @@ Abre el puerto y espera a Godot. Con `registrar_comando!` añades tus propios co
 function Puente(sim::Simulacion; puerto::Integer = 9050)
     srv = listen(IPv4(127, 0, 0, 1), Int(puerto))
     p = Puente(sim, srv, TCPSocket[], Channel{String}(4096), Dict{String,Function}(), Set{Int}(), -1, -1,
-               0.0, 0.0, 0.0, V3(NaN), sim.infinito.foco, true)
+               0.0, 0.0, 0.0, -1.0, V3(NaN), sim.infinito.foco, true)
     @async while true
         sock = try
             accept(srv)
@@ -225,17 +227,27 @@ function enviar_terreno!(p::Puente)
             col[j + 1] = u8c(r); col[j + 2] = u8c(g); col[j + 3] = u8c(b); col[j + 4] = u8c(mojado)
         end
         write(io, col)
+    end)
+end
+
+
+"Agua de ríos y lagos (más a menudo que el terreno; Godot interpola entre dos estados).
+La altura va como diferencia con el suelo, en Float16 (la mitad de datos)."
+function enviar_agua!(p::Puente)
+    t = p.sim.terreno; n = t.n; o = p.origen
+    enviar!(p, MSG_AGUA, io -> begin
+        write(io, Int32(n)); wf(io, t.x0 - o.x); wf(io, t.z0 - o.z)
         # Superficie del agua para el dibujo. Solo se dibuja agua de verdad (≥ 4 cm): la lámina fina
         # de después de la lluvia ya se ve como suelo mojado y brillante. Junto a la orilla, la
         # superficie sigue PLANA al nivel del agua vecina y se mete bajo el terreno, así el borde
         # lo corta el propio suelo (orilla limpia, sin paredes ni escalones).
         MIN = 0.04
-        ag = Vector{Float32}(undef, 4 * n * n)
+        ag = Vector{Float16}(undef, 4 * n * n)
         for k in 1:n, i in 1:n
             j = 4 * ((k - 1) * n + (i - 1))
             d = t.agua[i, k]
             if d > MIN
-                ag[j + 1] = t.base[i, k] + d; ag[j + 2] = d
+                ag[j + 1] = t.base[i, k] + d - t.altura[i, k]; ag[j + 2] = d
             else
                 vecino = -Inf
                 for a in -1:1, b in -1:1
@@ -244,9 +256,9 @@ function enviar_terreno!(p::Puente)
                     t.agua[ii, kk] > MIN && (vecino = max(vecino, t.base[ii, kk] + t.agua[ii, kk]))
                 end
                 if vecino > -Inf
-                    ag[j + 1] = vecino; ag[j + 2] = 0.01      # orilla: se dibuja, la tapa el terreno
+                    ag[j + 1] = vecino - t.altura[i, k]; ag[j + 2] = 0.01      # orilla: se dibuja, la tapa el terreno
                 else
-                    ag[j + 1] = t.base[i, k] - 1.0; ag[j + 2] = 0.0
+                    ag[j + 1] = -1.0; ag[j + 2] = 0.0
                 end
             end
             ag[j + 3] = t.vx[i, k]; ag[j + 4] = t.vz[i, k]
@@ -409,6 +421,8 @@ function paso_puente!(p::Puente, dt::Real)
     p.relojTerreno += dt; p.relojBosque += dt; p.relojFuegos += dt
     if p.versionTerreno < 0 || (t.version != p.versionTerreno && p.relojTerreno > 0.5) || p.relojTerreno > 2.0
         enviar_terreno!(p)
+        enviar_agua!(p)
+        p.climaEnviado = sim.ambiente.tiempoClima
         p.versionTerreno = t.version; p.relojTerreno = 0.0
     end
     if p.versionBosque < 0 || (sim.bosque.version != p.versionBosque && p.relojBosque > 0.5) || p.relojBosque > 5.0
@@ -420,6 +434,11 @@ function paso_puente!(p::Puente, dt::Real)
     if p.relojFuegos > 0.2
         enviar_fuegos!(p)
         p.relojFuegos = 0.0
+    end
+    # el agua se recalcula con cada paso del clima (10 veces por segundo): se manda cada vez
+    if sim.ambiente.tiempoClima != p.climaEnviado
+        enviar_agua!(p)
+        p.climaEnviado = sim.ambiente.tiempoClima
     end
     enviar_fluido!(p)
     enviar_eventos!(p)

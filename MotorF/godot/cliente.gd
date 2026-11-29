@@ -33,7 +33,13 @@ var mat_agua: ShaderMaterial
 var mat_copa: ShaderMaterial
 var tex_alturas: ImageTexture
 var tex_colores: ImageTexture
-var tex_agua: ImageTexture
+var tex_agua_a: ImageTexture
+var tex_agua_b: ImageTexture
+var img_agua: Image
+var n_agua := 0
+var pos_agua := Vector2(INF, INF)
+var t_agua := 0.0
+var intervalo_agua := 0.1
 var n_actual := 0
 var troncos: MultiMeshInstance3D
 var copas: MultiMeshInstance3D
@@ -330,6 +336,8 @@ func _process(delta: float) -> void:
 		var p := camara.global_position
 		enviar("foco %f %f %f" % [p.x, p.y, p.z])
 	efectos(delta)
+	t_agua += delta
+	mat_agua.set_shader_parameter("mezcla", clamp(t_agua / max(intervalo_agua, 0.02), 0.0, 1.0))
 	actualizar_hud()
 
 
@@ -355,6 +363,7 @@ func procesar(m: PackedByteArray) -> void:
 		8: msg_fuegos(m)
 		9: msg_fluido(m)
 		10: msg_eventos(m)
+		11: msg_agua(m)
 
 
 func f32(m: PackedByteArray, o: int) -> float:
@@ -389,8 +398,6 @@ func msg_terreno(m: PackedByteArray) -> void:
 	o += nb * 4
 	var img_c := Image.create_from_data(n, n, false, Image.FORMAT_RGBA8, m.slice(o, o + nb * 4))
 	img_c.generate_mipmaps()
-	o += nb * 4
-	var img_a := Image.create_from_data(n, n, false, Image.FORMAT_RGBAF, m.slice(o, o + nb * 16))
 	if n != n_actual:
 		n_actual = n
 		var pm := PlaneMesh.new()
@@ -401,22 +408,45 @@ func msg_terreno(m: PackedByteArray) -> void:
 		agua.mesh = pm
 		tex_alturas = ImageTexture.create_from_image(img_h)
 		tex_colores = ImageTexture.create_from_image(img_c)
-		tex_agua = ImageTexture.create_from_image(img_a)
 		mat_terreno.set_shader_parameter("alturas", tex_alturas)
 		mat_terreno.set_shader_parameter("colores", tex_colores)
-		mat_agua.set_shader_parameter("agua_tex", tex_agua)
+		mat_agua.set_shader_parameter("alturas", tex_alturas)
 		for mat in [mat_terreno, mat_agua]:
 			mat.set_shader_parameter("tam", tam)
 			mat.set_shader_parameter("n", float(n))
 	else:
 		tex_alturas.update(img_h)
 		tex_colores.update(img_c)
-		tex_agua.update(img_a)
 	terreno.position = Vector3(x0 + tam / 2.0, 0, z0 + tam / 2.0)
 	agua.position = terreno.position
 	var caja := AABB(Vector3(-tam / 2.0, -1000, -tam / 2.0), Vector3(tam, 3000, tam))
 	terreno.custom_aabb = caja
 	agua.custom_aabb = caja
+
+
+func msg_agua(m: PackedByteArray) -> void:
+	var n := m.decode_s32(1)
+	var pos := Vector2(f32(m, 5), f32(m, 9))
+	var img := Image.create_from_data(n, n, false, Image.FORMAT_RGBAH, m.slice(13, 13 + n * n * 8))
+	if n != n_agua:
+		n_agua = n
+		tex_agua_a = ImageTexture.create_from_image(img)
+		tex_agua_b = ImageTexture.create_from_image(img)
+		mat_agua.set_shader_parameter("agua_a", tex_agua_a)
+		mat_agua.set_shader_parameter("agua_b", tex_agua_b)
+	elif pos != pos_agua:
+		# la ventana del mundo se movió: no mezclar estados de sitios distintos
+		tex_agua_a.update(img)
+		tex_agua_b.update(img)
+	else:
+		tex_agua_a.update(img_agua)   # lo que había pasa a ser "antes"
+		tex_agua_b.update(img)
+	# cuánto tarda en llegar el siguiente (para repartir la transición en ese tiempo)
+	if t_agua > 0.0 and t_agua < 1.0:
+		intervalo_agua = lerp(intervalo_agua, t_agua, 0.3)
+	t_agua = 0.0
+	img_agua = img
+	pos_agua = pos
 
 
 func msg_cuerpo_nuevo(m: PackedByteArray) -> void:
