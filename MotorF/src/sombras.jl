@@ -78,8 +78,8 @@ function calcular_sombras_terreno!(amb::Ambiente)
                 margen < -0.05 && break
                 d += paso
             end
-            # el disco del sol no es un punto: borde de la sombra suave (penumbra)
-            amb.sombraTerreno[i, k] = clamp(0.5 - margen / 0.04, 0.0, 1.0)
+            # el disco del sol no es un punto: borde de la sombra suave (penumbra) del tamaño real
+            amb.sombraTerreno[i, k] = clamp(0.5 - margen / 0.015, 0.0, 1.0)   # sol real: 0.53°
         end
     end
 end
@@ -355,4 +355,177 @@ function sombra_poligono(amb::Ambiente, pts::Vector{V3}; K::Int = 48)
         push!(umbra, V3(xi, y(xi, zi), zi)); push!(pen, V3(xo, y(xo, zo), zo))
     end
     return (V3(cx, y(cx, cz), cz), umbra, pen, opacidad)
+end
+
+# ───────────────────────── Sombra de contacto ─────────────────────────
+
+"""
+    sombra_contacto(amb, puntos; K = 48)
+
+La oscuridad que hay justo debajo de un objeto apoyado (el cielo no llega ahí), aunque esté
+nublado. Desaparece si el objeto se levanta. Mismo formato que `sombra_poligono`.
+"""
+function sombra_contacto(amb::Ambiente, pts::Vector{V3}; K::Int = 48)
+    isempty(pts) && return nothing
+    t = amb.terreno
+    hmin = minimum(P.y - altura_en(t, P.x, P.z) for P in pts)
+    hmin > 1.5 && return nothing
+    h = casco_convexo([(P.x, P.z) for P in pts])
+    length(h) < 3 && return nothing
+    cx = sum(p[1] for p in h) / length(h); cz = sum(p[2] for p in h) / length(h)
+    r = [rayo_poligono(h, cx, cz, cos(2π * (j - 1) / K), sin(2π * (j - 1) / K)) for j in 1:K]
+    hm = max(hmin, 0.0)
+    w = 0.25 + 0.6 * hm
+    a = 0.5 * clamp(1 - hm / 1.5, 0.0, 1.0) * (en_cueva(t, V3(cx, altura_en(t, cx, cz) + 0.2, cz)) ? 0.3 : 1.0)
+    y(x, z) = altura_en(t, x, z) + 0.035
+    umbra = V3[]; pen = V3[]
+    for j in 1:K
+        c = cos(2π * (j - 1) / K); sn = sin(2π * (j - 1) / K)
+        xi = cx + c * r[j] * 0.7; zi = cz + sn * r[j] * 0.7
+        xo = cx + c * (r[j] + w); zo = cz + sn * (r[j] + w)
+        push!(umbra, V3(xi, y(xi, zi), zi)); push!(pen, V3(xo, y(xo, zo), zo))
+    end
+    return (V3(cx, y(cx, cz), cz), umbra, pen, a)
+end
+
+# ───────────────────────── Objetos iluminados vértice a vértice ─────────────────────────
+# Cada vértice de un objeto mira hacia el sol: si algo se interpone (montaña, otro objeto, otra
+# parte del mismo objeto, una cueva) está a la sombra. Además recibe luz del cielo según hacia
+# dónde mira (arriba mucha, abajo poca) y un poco de luz rebotada del suelo por debajo.
+
+struct Malla
+    v::Vector{V3}           # vértices (locales)
+    n::Vector{V3}           # normales (locales)
+    caras::Matrix{Int}      # M × 3
+    parte::Vector{Int}      # a qué collider pertenece cada vértice
+end
+
+function malla_forma(s::Shape; nlat::Int = 10, nlon::Int = 18)
+    V = V3[]; Nn = V3[]; F = NTuple{3,Int}[]
+    if s.kind == BOX
+        h = s.half
+        ejes = ((V3(1.0, 0.0, 0.0), V3(0.0, 1.0, 0.0), V3(0.0, 0.0, 1.0)),
+                (V3(0.0, 1.0, 0.0), V3(0.0, 0.0, 1.0), V3(1.0, 0.0, 0.0)),
+                (V3(0.0, 0.0, 1.0), V3(1.0, 0.0, 0.0), V3(0.0, 1.0, 0.0)))
+        for (ax, a1, a2) in ejes, sg in (1.0, -1.0)
+            nrm = ax * sg
+            c = vmul(nrm, h); e1 = vmul(a1, h); e2 = vmul(a2, h)
+            b0 = length(V)
+            for (p, q) in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+                push!(V, c + e1 * p + e2 * q); push!(Nn, nrm)
+            end
+            push!(F, (b0 + 1, b0 + 2, b0 + 3)); push!(F, (b0 + 1, b0 + 3, b0 + 4))
+        end
+    elseif s.kind == SPHERE || s.kind == CAPSULE
+        r = s.radius
+        hh = s.kind == CAPSULE ? s.halfHeight : 0.0
+        mid = nlat ÷ 2
+        anillos = Tuple{Float64,Float64}[]
+        for j in 0:nlat
+            θ = π * j / nlat
+            push!(anillos, (θ, j <= mid ? hh : -hh))
+            (j == mid && hh > 0) && push!(anillos, (θ, -hh))   # banda cilíndrica de la cápsula
+        end
+        for (θ, off) in anillos, i in 0:nlon
+            φ = 2π * i / nlon
+            d = V3(sin(θ) * cos(φ), cos(θ), sin(θ) * sin(φ))
+            push!(V, d * r + V3(0.0, off, 0.0)); push!(Nn, d)
+        end
+        idx = (j, i) -> j * (nlon + 1) + i + 1
+        for j in 0:(length(anillos) - 2), i in 0:(nlon - 1)
+            a = idx(j, i); b = idx(j + 1, i); c = idx(j + 1, i + 1); d = idx(j, i + 1)
+            push!(F, (a, b, c)); push!(F, (a, c, d))
+        end
+    end
+    return V, Nn, F
+end
+
+function a_matriz(F::Vector{NTuple{3,Int}})
+    M = zeros(Int, length(F), 3)
+    for (k, f) in enumerate(F)
+        M[k, 1] = f[1]; M[k, 2] = f[2]; M[k, 3] = f[3]
+    end
+    return M
+end
+
+"Malla de un cuerpo (todas sus formas), en coordenadas relativas a su origen."
+function malla_cuerpo(b::Body)
+    V = V3[]; Nn = V3[]; F = NTuple{3,Int}[]; P = Int[]
+    for (ci, c) in enumerate(b.colliders)
+        (c.isTrigger || c.shape.kind == PLANE) && continue
+        v, nn, f = malla_forma(c.shape)
+        Rc = rotmat(c.localRot)
+        b0 = length(V)
+        for k in eachindex(v)
+            push!(V, c.localPos + Rc * v[k]); push!(Nn, Rc * nn[k]); push!(P, ci)
+        end
+        for t in f
+            push!(F, (t[1] + b0, t[2] + b0, t[3] + b0))
+        end
+    end
+    return Malla(V, Nn, a_matriz(F), P)
+end
+
+"Malla de una rueda (cilindro sobre el eje X local)."
+function malla_rueda(w::Wheel; seg::Int = 20)
+    V = V3[]; Nn = V3[]; F = NTuple{3,Int}[]
+    hw = w.width / 2; r = w.radius
+    for i in 0:seg                             # banda de rodadura
+        a = 2π * i / seg
+        d = V3(0.0, cos(a), sin(a))
+        push!(V, V3(-hw, 0.0, 0.0) + d * r); push!(Nn, d)
+        push!(V, V3(hw, 0.0, 0.0) + d * r); push!(Nn, d)
+    end
+    for i in 0:(seg - 1)
+        a = 2i + 1; b = 2i + 2; c = 2i + 4; d = 2i + 3
+        push!(F, (a, b, c)); push!(F, (a, c, d))
+    end
+    for sg in (-1.0, 1.0)                      # tapas (llanta)
+        nrm = V3(sg, 0.0, 0.0)
+        c0 = length(V) + 1
+        push!(V, nrm * hw); push!(Nn, nrm)
+        for i in 0:seg
+            a = 2π * i / seg
+            push!(V, nrm * hw + V3(0.0, cos(a), sin(a)) * r); push!(Nn, nrm)
+        end
+        for i in 1:seg
+            push!(F, (c0, c0 + i, c0 + i + 1))
+        end
+    end
+    return Malla(V, Nn, a_matriz(F), zeros(Int, length(V)))
+end
+
+"¿Llega el sol a `o`? 0..1 (contando nubes). Tapan: montañas, cuevas, otros objetos y las otras partes del propio objeto."
+function visibilidad_sol(amb::Ambiente, o::V3, b::Union{Nothing,Body}, parte::Int, hN::Float64)
+    s = amb.solDir
+    en_cueva(amb.terreno, o) && return 0.0
+    raycast(amb.mundo, o, s; maxDistance = 250.0, ignore = b) === nothing || return 0.0
+    if b !== nothing
+        for (ci, c) in enumerate(b.colliders)
+            (ci == parte || c.isTrigger) && continue
+            ray_collider(o, s, 250.0, c) === nothing || return 0.0
+        end
+    end
+    return 1 - 0.8 * nube_hacia_sol(amb, o, hN)
+end
+
+"""
+    iluminar_vertices!(out, amb, pos, nor, partes, b, albedo, cc, cs, hN)
+
+Color (r, g, b) de cada vértice con luz de cielo + sol con sombras + rebote del suelo.
+"""
+function iluminar_vertices!(out::Vector{NTuple{3,Float64}}, amb::Ambiente, pos::Vector{V3}, nor::Vector{V3},
+                            partes::Vector{Int}, b::Union{Nothing,Body}, albedo, cc, cs, hN::Float64)
+    s = amb.solDir
+    t = amb.terreno
+    for k in eachindex(pos)
+        p = pos[k]; n = nor[k]
+        ns = dot3(n, s)
+        vis = (amb.sol > 0.005 && ns > 0) ? visibilidad_sol(amb, p + n * 0.03, b, partes[k], hN) : 0.0
+        cueva = en_cueva(t, p) ? 0.08 : 1.0
+        cielo = (0.55 + 0.45 * n.y) * cueva
+        rebote = (0.5 - 0.5 * n.y) * 0.2 * luz_en(amb, p.x, p.z) * cueva
+        out[k] = ntuple(j -> min(albedo[j] * (cc[j] * cielo + cs[j] * (max(ns, 0.0) * vis + rebote)), 1.0), 3)
+    end
+    return out
 end

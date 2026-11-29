@@ -129,3 +129,13 @@ end
     ao = oclusion_ambiental(t)
     @test all(0 .<= ao .<= 1)
 end
+
+@testset "Mallas iluminadas" begin
+    m = malla_cuerpo(Body(BoxShape(V3(1.0, 1.0, 1.0))))
+    @test length(m.v) == 24 && size(m.caras) == (12, 3)
+    @test maximum(m.caras) <= length(m.v)
+    ms = malla_cuerpo(Body(CapsuleShape(0.3, 0.6)))
+    @test maximum(ms.caras) <= length(ms.v)
+    mr = malla_rueda(Wheel(V3(0, 0, 0)))
+    @test maximum(mr.caras) <= length(mr.v)
+end

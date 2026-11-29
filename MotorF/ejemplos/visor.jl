@@ -109,41 +109,45 @@ surface!(ax, xg, xg, Nz; color = Ncol, transparency = true)
 gotas = Observable(Point3f[])
 linesegments!(ax, gotas; color = RGBAf(0.75, 0.8, 0.95, 0.55), linewidth = 1)
 
-# cuerpos
-plots_cuerpos = Dict{Int,Vector{Any}}()
-function sincronizar_cuerpos!()
+# cuerpos: mallas propias iluminadas vértice a vértice por el motor (sol con sombras de
+# montañas, nubes, otros objetos y de sus propias partes + luz del cielo + rebote del suelo)
+function albedo_de(b)
+    b === COCHE.chassis && return (0.55, 0.05, 0.04)
+    b === PERSONA.body && return (0.12, 0.22, 0.55)
+    return b.colliders[1].shape.kind == SPHERE ? (0.6, 0.12, 0.08) : (0.45, 0.30, 0.15)
+end
+dibujos = Dict{Int,Any}()
+function dibujo(m::Malla, albedo)
+    vo = Observable(fill(Point3f(0, 0, -5000), length(m.v)))
+    co = Observable(fill(RGBf(0.5, 0.5, 0.5), length(m.v)))
+    mesh!(ax, vo, m.caras; color = co, shading = NoShading)
+    return (m, vo, co, albedo, Vector{NTuple{3,Float64}}(undef, length(m.v)))
+end
+function actualizar_dibujo!(d, o::V3, R, b, iluminar::Bool, cc, cs, hN)
+    m, vo, co, alb, buf = d
+    wv = [o + R * v for v in m.v]
+    vo[] = [disp(p) for p in wv]
+    if iluminar
+        wn = [R * n for n in m.n]
+        iluminar_vertices!(buf, AMB, wv, wn, m.parte, b, alb, cc, cs, hN)
+        co[] = [RGBf(c...) for c in buf]
+    end
+end
+function sincronizar_cuerpos!(iluminar::Bool)
+    cc, cs = iluminacion(AMB)
+    hN = MotorF.altura_nubes(AMB)
     for b in W.bodies
         b.kind == DYNAMIC || continue
-        lst = get(plots_cuerpos, b.id, nothing)
-        if lst === nothing
-            lst = Any[]
-            col = b === COCHE.chassis ? RGBf(0.8, 0.1, 0.1) : (b === PERSONA.body ? RGBf(0.1, 0.3, 0.9) : RGBf(0.6, 0.45, 0.25))
-            for c in b.colliders
-                g = malla_collider(c)
-                g === nothing || push!(lst, mesh!(ax, g; color = col))
-            end
-            plots_cuerpos[b.id] = lst
-        end
-        o = render_origin(b); q = b.renderOrientation
-        for p in lst
-            translate!(p, Vec3f(o.x, o.z, o.y))
-            rotate!(p, dquat(q))
-        end
+        d = get!(() -> dibujo(malla_cuerpo(b), albedo_de(b)), dibujos, b.id)
+        actualizar_dibujo!(d, render_origin(b), rotmat(b.renderOrientation), b, iluminar, cc, cs, hN)
     end
-end
-
-ruedas = Any[]
-for w in COCHE.wheels
-    g = MK.GeometryBasics.Cylinder(Point3f(-w.width / 2, 0, 0), Point3f(w.width / 2, 0, 0), Float32(w.radius))
-    push!(ruedas, mesh!(ax, g; color = RGBf(0.08, 0.08, 0.08)))
-end
-function sincronizar_ruedas!()
-    for (i, p) in enumerate(ruedas)
+    for (i, d) in enumerate(ruedas)
         pos, q = wheel_transform(COCHE, i)
-        translate!(p, Vec3f(pos.x, pos.z, pos.y))
-        rotate!(p, dquat(q))
+        # la carrocería da sombra a las ruedas (por eso b = nothing: el chasis cuenta como obstáculo)
+        actualizar_dibujo!(d, pos, rotmat(q), nothing, iluminar, cc, cs, hN)
     end
 end
+const ruedas = [dibujo(malla_rueda(w), (0.06, 0.06, 0.06)) for w in COCHE.wheels]
 
 # huellas/roderas (baldosas finas de 25 cm)
 plots_huellas = Dict{Tuple{Int,Int},Any}()
@@ -195,21 +199,32 @@ function sincronizar_sombras!()
         end
         pts = puntos_silueta(AMB, b)
         b === COCHE.chassis && append!(pts, puntos_ruedas(COCHE))
-        sm = sombra_poligono(AMB, pts; K = KS)
-        if sm === nothing
-            co[] = SIN_SOMBRA
-            continue
+        poner_poligono!(vo, co, sombra_poligono(AMB, pts; K = KS))
+        # sombra de contacto (debajo de lo apoyado no llega el cielo)
+        vc, cc2 = get!(plots_contacto, b.id) do
+            v = Observable(fill(Point3f(0, 0, -5000), 2 * KS + 1))
+            c = Observable(copy(SIN_SOMBRA))
+            mesh!(ax, v, CARAS_SOMBRA; color = c, transparency = true, shading = NoShading)
+            (v, c)
         end
-        centro, umbra, pen, a = sm
-        verts = Vector{Point3f}(undef, 2 * KS + 1)
-        verts[1] = disp(centro)
-        for j in 1:KS
-            verts[1 + j] = disp(umbra[j]); verts[1 + KS + j] = disp(pen[j])
-        end
-        af = Float32(a)
-        vo[] = verts
-        co[] = [i <= KS + 1 ? RGBAf(TINTE..., af) : RGBAf(TINTE..., 0f0) for i in 1:(2 * KS + 1)]
+        poner_poligono!(vc, cc2, sombra_contacto(AMB, pts; K = KS))
     end
+end
+plots_contacto = Dict{Int,Any}()
+function poner_poligono!(vo, co, sm)
+    if sm === nothing
+        co[] = SIN_SOMBRA
+        return
+    end
+    centro, umbra, pen, a = sm
+    verts = Vector{Point3f}(undef, 2 * KS + 1)
+    verts[1] = disp(centro)
+    for j in 1:KS
+        verts[1 + j] = disp(umbra[j]); verts[1 + KS + j] = disp(pen[j])
+    end
+    af = Float32(a)
+    vo[] = verts
+    co[] = [i <= KS + 1 ? RGBAf(TINTE..., af) : RGBAf(TINTE..., 0f0) for i in 1:(2 * KS + 1)]
 end
 
 # el sol en el cielo y el color del cielo según la hora
@@ -220,17 +235,6 @@ function sincronizar_sol!(pc)
     s = AMB.solDir
     p = pc + s * 300
     translate!(sol_plot, s.y > -0.03 ? Vec3f(p.x, p.z, p.y) : Vec3f(0, 0, -5000))
-    if luces_ok[]
-        # los objetos 3D se iluminan con el mismo sol y cielo que el terreno
-        try
-            cc, cs = iluminacion(AMB)
-            MK.set_directional_light!(ax.scene; direction = Vec3f(-s.x, -s.z, -s.y), color = RGBf(cs...),
-                                      camera_relative = false)
-            MK.set_ambient_light!(ax.scene, RGBf(cc...))
-        catch
-            luces_ok[] = false
-        end
-    end
     if fondo_ok[]
         try
             d = Float32(clamp(AMB.sol * 3, 0.0, 1.0))
@@ -280,8 +284,9 @@ ultimo = time()
 reloj = 0.0
 versionVista = -1
 versionHuellas = -1
+cuadro = 0
 while isopen(screen)
-    global ultimo, reloj, versionVista, versionHuellas
+    global ultimo, reloj, versionVista, versionHuellas, cuadro
     ahora = time()
     dt = min(ahora - ultimo, 0.1)
     ultimo = ahora
@@ -289,8 +294,8 @@ while isopen(screen)
     COCHE.steer = (Keyboard.d in teclas ? 1.0 : 0.0) - (Keyboard.a in teclas ? 1.0 : 0.0)
     COCHE.handbrakeOn = Keyboard.space in teclas
     update!(W, dt)
-    sincronizar_cuerpos!()
-    sincronizar_ruedas!()
+    cuadro += 1
+    sincronizar_cuerpos!(cuadro % 3 == 0)     # la luz de los objetos cada 3 cuadros (rayos al sol)
 
     reloj += dt
     if reloj > 0.4

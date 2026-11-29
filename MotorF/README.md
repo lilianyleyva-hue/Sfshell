@@ -128,6 +128,10 @@ amanecer/atardecer). Una sombra es "solo luz del cielo": azulada, nunca negra, y
 invisible cuando está nublado. Las sombras de los objetos tienen su **forma real**
 (`sombra_poligono`): la silueta se proyecta por el rayo de sol sobre el terreno, con umbra nítida
 y penumbra que se ensancha con la distancia (el sol mide 0.53°).
+Los objetos se iluminan vértice a vértice: a cada punto le da el sol solo si nada se interpone
+(montaña, nube, otro objeto u otra parte de sí mismo; la carrocería da sombra a las ruedas),
+reciben luz del cielo según hacia dónde miran y un poco de luz rebotada del suelo. Debajo de lo
+que está apoyado hay sombra de contacto, que se ve incluso nublado.
 
 ## Archivos
 
