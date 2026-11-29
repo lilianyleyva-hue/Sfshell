@@ -661,9 +661,14 @@ func msg_eventos(m: PackedByteArray) -> void:
 # ─────────────────────────── Cámara, controles y efectos ───────────────────────────
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
-		mirando = event.pressed
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mirando else Input.MOUSE_MODE_VISIBLE
+	# clic (izquierdo o derecho) en la ventana: el ratón mueve la cámara · Esc: soltar el ratón
+	if event is InputEventMouseButton and event.pressed and \
+			(event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT):
+		mirando = true
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		mirando = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif event is InputEventMouseMotion and mirando:
 		yaw -= event.relative.x * 0.003
 		pitch = clamp(pitch - event.relative.y * 0.003, -1.5, 1.5)
@@ -695,6 +700,11 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func mover_camara(delta: float) -> void:
+	# flechas: girar la cámara (por si no usas ratón)
+	if Input.is_key_pressed(KEY_LEFT): yaw += 1.5 * delta
+	if Input.is_key_pressed(KEY_RIGHT): yaw -= 1.5 * delta
+	if Input.is_key_pressed(KEY_UP): pitch = clamp(pitch + 1.0 * delta, -1.5, 1.5)
+	if Input.is_key_pressed(KEY_DOWN): pitch = clamp(pitch - 1.0 * delta, -1.5, 1.5)
 	camara.basis = Basis.from_euler(Vector3(pitch, yaw, 0))
 	var v := Vector3.ZERO
 	if Input.is_key_pressed(KEY_W): v -= camara.basis.z
@@ -723,12 +733,15 @@ func efectos(delta: float) -> void:
 
 func actualizar_hud() -> void:
 	var t := "Desconectado: arranca  julia -t auto --project=. ejemplos/servidor.jl" if not conectado else ""
+	if conectado and n_actual == 0:
+		t = "Conectado, esperando el terreno de Julia..."
 	if conectado and info.size() > 0:
 		var h: float = info["hora"]
 		t = "Día %d  %02d:%02d   %.1f °C   viento %.1f m/s   nubes %d %%   lluvia %.1f mm/h%s\n" % [
 			info["dia"], int(h), int(fmod(h, 1.0) * 60.0), info["temp"], info["viento"],
 			int(info["nubes"] * 100.0), info["lluvia"], ("  (nieve)" if nevando else "")]
-		t += "Clic derecho + ratón: mirar · WASD/QE: moverse (Shift rápido) · R tormenta · T tiempo x20 · H +1 hora\n"
+		t += "Clic en la ventana + ratón (o flechas): mirar · Esc: soltar ratón · WASD: moverse · Q/E: bajar/subir (Shift rápido)\n"
+		t += "R tormenta · T tiempo x20 · H +1 hora\n"
 		t += "F prender fuego · G echar agua · B caja · P piedra · X talar árbol · Y sacudir árbol (caen frutas)\n"
 		for r in registro:
 			t += r + "\n"
