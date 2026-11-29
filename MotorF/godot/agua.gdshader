@@ -15,6 +15,7 @@ uniform sampler2D agua_b : filter_linear, repeat_disable;
 uniform sampler2D alturas : filter_linear, repeat_disable;
 uniform float mezcla = 1.0;
 uniform sampler2D olas : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D ruido_espuma : filter_linear_mipmap, repeat_enable;
 uniform sampler2D pantalla : hint_screen_texture, filter_linear_mipmap;
 uniform sampler2D profundidad : hint_depth_texture, filter_nearest;
 uniform float tam = 510.0;
@@ -70,10 +71,12 @@ void fragment() {
 	vec3 transm = exp(-absorcion * espesor);
 	vec3 agua = fondo * transm + color_hondo * (1.0 - transm);
 
-	// espuma: rápidos y la línea de la orilla
-	float ruido = texture(olas, p * 3.0 + TIME * 0.05).r;
-	float espuma = smoothstep(1.5, 4.0, v) * (0.5 + 0.5 * ruido);
-	espuma = max(espuma, (1.0 - smoothstep(0.0, 0.12, espesor)) * ruido * 0.6);
+	// espuma como en la vida real: solo en rápidos fuertes y en una línea fina en la orilla,
+	// en manchas sueltas que viajan con la corriente (no una capa blanca)
+	float rn = texture(ruido_espuma, pos_mundo.xz * 0.35 - f * TIME * 0.3).r;
+	float rapidos = smoothstep(3.0, 6.0, v) * smoothstep(0.08, 0.3, prof);
+	float orilla = 1.0 - smoothstep(0.0, 0.05, espesor);
+	float espuma = clamp((rapidos + orilla * 0.6) * smoothstep(0.5, 0.75, rn), 0.0, 1.0) * 0.7;
 
 	ALBEDO = mix(vec3(0.0), vec3(0.85), espuma);
 	EMISSION = agua * (1.0 - espuma);

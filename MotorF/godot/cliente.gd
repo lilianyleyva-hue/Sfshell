@@ -169,6 +169,7 @@ func crear_terreno_y_agua() -> void:
 	mat_agua = ShaderMaterial.new()
 	mat_agua.shader = load("res://agua.gdshader")
 	mat_agua.set_shader_parameter("olas", textura_ruido(0.04, true))
+	mat_agua.set_shader_parameter("ruido_espuma", textura_ruido(0.06, false))
 	agua.material_override = mat_agua
 	agua.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(agua)
