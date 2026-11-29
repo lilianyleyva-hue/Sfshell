@@ -92,7 +92,7 @@ Abre el puerto y espera a Godot. Con `registrar_comando!` añades tus propios co
 function Puente(sim::Simulacion; puerto::Integer = 9050)
     srv = listen(IPv4(127, 0, 0, 1), Int(puerto))
     p = Puente(sim, srv, TCPSocket[], Channel{String}(4096), Dict{String,Function}(), Set{Int}(), -1, -1,
-               0.0, 0.0, 0.0, -1.0, V3(NaN), sim.infinito.foco, true)
+               0.0, 0.0, 0.0, -1.0, origen_render(sim.infinito), sim.infinito.foco, true)
     @async while true
         sock = try
             accept(srv)
@@ -124,7 +124,10 @@ num(s) = parse(Float64, s)
 function registrar_basicos!(p::Puente)
     o() = p.origen
     rel(a, i) = V3(num(a[i]), num(a[i + 1]), num(a[i + 2])) + o()
-    registrar_comando!(p, "foco", (sim, a) -> (p.foco = rel(a, 1)))
+    registrar_comando!(p, "foco", (sim, a) -> begin
+        f = rel(a, 1)
+        all(isfinite, (f.x, f.y, f.z)) && (p.foco = f)    # nunca aceptar una posición inválida
+    end)
     registrar_comando!(p, "tormenta", (sim, a) -> tormenta!(sim.ambiente, num(a[1])))
     registrar_comando!(p, "hora", (sim, a) -> (sim.ambiente.hora = num(a[1]) % 24))
     registrar_comando!(p, "escala", (sim, a) -> (sim.ambiente.escalaTiempo = num(a[1])))

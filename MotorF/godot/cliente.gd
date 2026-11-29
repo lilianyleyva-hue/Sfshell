@@ -116,6 +116,17 @@ func crear_entorno() -> void:
 	env.glow_enabled = true
 	env.volumetric_fog_enabled = true
 	env.volumetric_fog_density = 0.004
+	# tarjetas integradas (Intel): apagar lo más caro para que vaya fluido
+	var vendedor := RenderingServer.get_video_adapter_vendor().to_lower()
+	if vendedor.contains("intel"):
+		env.sdfgi_enabled = false
+		env.ssil_enabled = false
+		env.ssr_enabled = true
+		env.volumetric_fog_enabled = false
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+		RenderingServer.directional_shadow_atlas_set_size(4096, true)
+		print("Tarjeta integrada detectada: calidad ajustada para ir fluido.")
 	we.environment = env
 	add_child(we)
 	sol = DirectionalLight3D.new()
@@ -329,6 +340,8 @@ func _process(delta: float) -> void:
 		if reconectar > 1.0:
 			reconectar = 0.0
 			conectar()
+	if not camara.position.is_finite():
+		camara.position = Vector3(0, 80, 0)   # por si algo llegó mal, volver a un sitio válido
 	mover_camara(delta)
 	reloj_foco += delta
 	if reloj_foco > 0.25:
@@ -377,6 +390,8 @@ func leer_str(m: PackedByteArray, o: int) -> Array:
 
 func msg_origen(m: PackedByteArray) -> void:
 	var nuevo := Vector2(m.decode_double(1), m.decode_double(9))
+	if not nuevo.is_finite():
+		return
 	# la cámara se queda en el mismo sitio del mundo
 	camara.position -= Vector3(nuevo.x - origen.x, 0, nuevo.y - origen.y)
 	origen = nuevo
