@@ -67,6 +67,10 @@ mutable struct Ambiente
     fluido::Any
     eventos::Vector{Any}       # (:rayo, p), (:prende, p), (:salpica, p)... para el dibujo y para tus IAs
     fuentesCalor::Any
+    # Reparto del trabajo entre cuadros (técnica AAA: amortización)
+    acumAgua::Float64          # el agua va aparte, 30 veces por segundo, en pasos pequeños y parejos
+    pasosAgua::Int
+    filaSombras::Int           # las sombras de montaña se recalculan por franjas (0 = al día)
 end
 
 """
@@ -90,7 +94,7 @@ function Ambiente(mundo::World, terreno::Terreno; escalaTiempo::Real = 60.0, hor
                    f, m, fill(Float64(humedadMar) * 0.7, m, m), z(), z(), z(), z(), z(), z(),
                    Perlin(4242), Dict{Int,Float64}(), 0.0, 0,
                    Float64(latitud), Int(diaAnio), ARRIBA, zeros(n, n), zeros(n, n), CERO, -1,
-                   nothing, nothing, Any[], Any[])
+                   nothing, nothing, Any[], Any[], 0.0, 0, 0)
     mundo.terrain = terreno
     mundo.waterField = terreno
     mundo.windField = amb
@@ -98,6 +102,9 @@ function Ambiente(mundo::World, terreno::Terreno; escalaTiempo::Real = 60.0, hor
     add!(mundo, amb)
     calcular_alt_gruesa!(amb)
     actualizar_sol!(amb)
+    amb.solDirSombras = amb.solDir
+    amb.versionSombras = terreno.version
+    calcular_sombras_terreno!(amb)
     calcular_luz!(amb)
     return amb
 end
@@ -149,6 +156,14 @@ function wind_field_at(amb::Ambiente, p::V3)
 end
 
 physics_update!(amb::Ambiente, dt::Float64, world::World) = begin
+    # agua: 30 pasos por segundo, cada uno pequeño (movimiento suave y sin tirones)
+    amb.acumAgua += dt
+    if amb.acumAgua >= 1 / 30
+        r = amb.acumAgua
+        amb.acumAgua = 0.0
+        paso_agua!(amb.terreno, min(r * amb.escalaTiempo, r * amb.escalaAgua); erosion = amb.erosion, maxSub = 3)
+        amb.pasosAgua += 1
+    end
     amb.acumulado += dt
     if amb.acumulado >= amb.intervalo
         real = amb.acumulado
@@ -166,7 +181,6 @@ function paso_ambiente!(amb::Ambiente, real::Float64)
     dtc = real * amb.escalaTiempo
     paso_cielo!(amb, dtc)
     paso_superficie!(amb, dtc)
-    paso_agua!(t, min(dtc, real * amb.escalaAgua); erosion = amb.erosion, maxSub = 8)
     paso_deslizamientos!(t, dtc)
     aplicar_cargas!(amb)
     relajar_huellas!(amb, dtc)

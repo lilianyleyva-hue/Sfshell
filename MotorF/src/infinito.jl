@@ -245,7 +245,10 @@ function desplazar!(mi::MundoInfinito, di::Int, dk::Int)
             mover!(M, di, dk, t.tmp1, 0.0)
         end
         calcular_alt_gruesa!(amb)
-        amb.versionSombras = -10^9
+        amb.solDirSombras = amb.solDir
+        amb.versionSombras = t.version
+        amb.filaSombras = 0
+        calcular_sombras_terreno!(amb)
         calcular_luz!(amb)
     end
     # 5. bosque y cuerpos

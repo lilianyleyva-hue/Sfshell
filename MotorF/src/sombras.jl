@@ -45,24 +45,22 @@ function nube_hacia_sol(amb::Ambiente, p::V3, hN::Float64 = altura_nubes(amb))
 end
 
 "Sombras que proyectan las montañas (0 al sol … 1 a la sombra), con penumbra suave."
-function calcular_sombras_terreno!(amb::Ambiente)
-    t = amb.terreno; s = amb.solDir; n = t.n
-    amb.solDirSombras = s
-    amb.versionSombras = t.version
+function calcular_sombras_terreno!(amb::Ambiente, filas::UnitRange{Int} = 1:amb.terreno.n)
+    t = amb.terreno; s = amb.solDirSombras; n = t.n
     if s.y <= 0.0
-        fill!(amb.sombraTerreno, 1.0)
+        amb.sombraTerreno[:, filas] .= 1.0
         return
     end
     hd = sqrt(s.x^2 + s.z^2)
     if hd < 1e-6
-        fill!(amb.sombraTerreno, 0.0)   # sol justo encima: sin sombras de relieve
+        amb.sombraTerreno[:, filas] .= 0.0   # sol justo encima: sin sombras de relieve
         return
     end
     dirx = s.x / hd; dirz = s.z / hd
     sube = s.y / hd                     # cuánto sube el rayo por metro horizontal
     hmax = maximum(t.altura)
     paso = t.dx
-    Threads.@threads for k in 1:n
+    Threads.@threads for k in filas
         for i in 1:n
             x = coord_x(t, i); z = coord_z(t, k)
             h0 = t.altura[i, k] + 0.3
@@ -90,9 +88,17 @@ function calcular_luz!(amb::Ambiente)
         fill!(amb.luz, 0.0)
         return amb
     end
-    # las sombras de montaña solo se recalculan si el sol se movió o el terreno cambió bastante
-    if dot3(s, amb.solDirSombras) < cos(0.004) || t.version - amb.versionSombras >= 25
-        calcular_sombras_terreno!(amb)
+    # las sombras de montaña se recalculan si el sol se movió o el terreno cambió bastante,
+    # repartidas en franjas de 24 filas por paso (sin tirones)
+    if amb.filaSombras == 0 && (dot3(s, amb.solDirSombras) < cos(0.004) || t.version - amb.versionSombras >= 25)
+        amb.solDirSombras = s
+        amb.versionSombras = t.version
+        amb.filaSombras = 1
+    end
+    if amb.filaSombras > 0
+        f2 = min(amb.filaSombras + 23, n)
+        calcular_sombras_terreno!(amb, amb.filaSombras:f2)
+        amb.filaSombras = f2 >= n ? 0 : f2 + 1
     end
     hN = altura_nubes(amb)
     Threads.@threads for k in 1:n

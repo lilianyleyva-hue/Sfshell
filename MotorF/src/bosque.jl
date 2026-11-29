@@ -289,7 +289,7 @@ function paso_bosque!(bo::Bosque, amb::Ambiente, real::Float64, dtc::Float64)
         end
     end
     staticCambio && (cambio = true)
-    (cambio || bo.contador % 5 == 0) && estampar_dosel!(bo)
+    (cambio || bo.contador % 20 == 0) && estampar_dosel!(bo)
     cambio && (bo.version += 1)
 end
 

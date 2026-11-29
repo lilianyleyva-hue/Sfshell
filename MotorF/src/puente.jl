@@ -217,7 +217,8 @@ function enviar_terreno!(p::Puente)
         write(io, Int32(n)); wf(io, t.dx); wf(io, t.x0 - o.x); wf(io, t.z0 - o.z)
         write(io, Float32.(vec(t.altura)))              # i (x) varía más rápido: fila de imagen
         col = Vector{UInt8}(undef, 4 * n * n)
-        for k in 1:n, i in 1:n
+        Threads.@threads for k in 1:n
+          for i in 1:n
             j = 4 * ((k - 1) * n + (i - 1))
             c = color_celda(t, i, k)
             ce = t.ceniza[i, k]
@@ -225,6 +226,7 @@ function enviar_terreno!(p::Puente)
             mojado = max(clamp(t.humedad[i, k] - 0.3, 0.0, 1.0), t.agua[i, k] > 0.003 ? 1.0 : 0.0)
             t.hielo[i, k] > 0.02 && (mojado = 1.0)
             col[j + 1] = u8c(r); col[j + 2] = u8c(g); col[j + 3] = u8c(b); col[j + 4] = u8c(mojado)
+          end
         end
         write(io, col)
     end)
@@ -243,7 +245,8 @@ function enviar_agua!(p::Puente)
         # lo corta el propio suelo (orilla limpia, sin paredes ni escalones).
         MIN = 0.04
         ag = Vector{Float16}(undef, 4 * n * n)
-        for k in 1:n, i in 1:n
+        Threads.@threads for k in 1:n
+          for i in 1:n
             j = 4 * ((k - 1) * n + (i - 1))
             d = t.agua[i, k]
             if d > MIN
@@ -262,6 +265,7 @@ function enviar_agua!(p::Puente)
                 end
             end
             ag[j + 3] = t.vx[i, k]; ag[j + 4] = t.vz[i, k]
+          end
         end
         write(io, ag)
     end)
@@ -422,7 +426,7 @@ function paso_puente!(p::Puente, dt::Real)
     if p.versionTerreno < 0 || (t.version != p.versionTerreno && p.relojTerreno > 0.5) || p.relojTerreno > 2.0
         enviar_terreno!(p)
         enviar_agua!(p)
-        p.climaEnviado = sim.ambiente.tiempoClima
+        p.climaEnviado = sim.ambiente.pasosAgua
         p.versionTerreno = t.version; p.relojTerreno = 0.0
     end
     if p.versionBosque < 0 || (sim.bosque.version != p.versionBosque && p.relojBosque > 0.5) || p.relojBosque > 5.0
@@ -435,10 +439,10 @@ function paso_puente!(p::Puente, dt::Real)
         enviar_fuegos!(p)
         p.relojFuegos = 0.0
     end
-    # el agua se recalcula con cada paso del clima (10 veces por segundo): se manda cada vez
-    if sim.ambiente.tiempoClima != p.climaEnviado
+    # el agua se recalcula 30 veces por segundo: se manda cada vez que cambia
+    if sim.ambiente.pasosAgua != p.climaEnviado
         enviar_agua!(p)
-        p.climaEnviado = sim.ambiente.tiempoClima
+        p.climaEnviado = sim.ambiente.pasosAgua
     end
     enviar_fluido!(p)
     enviar_eventos!(p)
